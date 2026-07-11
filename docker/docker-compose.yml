@@ -1,0 +1,48 @@
+version: '3.8'
+
+services:
+  ai-reporting:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: erpnext-ai-reporting
+    ports:
+      - "8000:8000"
+    environment:
+      - MARIADB_HOST=${MARIADB_HOST:-erpnext-db}
+      - MARIADB_PORT=${MARIADB_PORT:-3306}
+      - MARIADB_USER=${MARIADB_USER}
+      - MARIADB_PASSWORD=${MARIADB_PASSWORD}
+      - MARIADB_DATABASE=${MARIADB_DATABASE:-erpnext}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo-preview}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - ENABLE_DOCS=${ENABLE_DOCS:-true}
+    env_file:
+      - ../.env
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - erpnext-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: erpnext-ai-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    restart: unless-stopped
+    networks:
+      - erpnext-network
+
+volumes:
+  redis-data:
+
+networks:
+  erpnext-network:
+    external: true

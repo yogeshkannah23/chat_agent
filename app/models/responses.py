@@ -1,0 +1,49 @@
+"""API response models."""
+from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Optional
+from datetime import datetime
+
+
+class QueryResponse(BaseModel):
+    """Query response model."""
+    success: bool = Field(..., description="Whether query was successful")
+    question: str = Field(..., description="Original user question")
+    sql: Optional[str] = Field(None, description="Generated SQL query")
+    summary: Optional[str] = Field(None, description="AI-generated summary of results")
+    results: List[Dict[str, Any]] = Field(default_factory=list, description="Query results")
+    row_count: int = Field(0, description="Number of rows returned")
+    execution_time_ms: Optional[float] = Field(None, description="Query execution time in milliseconds")
+    error: Optional[str] = Field(None, description="Error message if query failed")
+    cost_info: Optional[Dict[str, Any]] = Field(None, description="Query cost information")
+    timestamp: datetime = Field(default_factory=datetime.utcnow, description="Response timestamp")
+
+
+class HealthResponse(BaseModel):
+    """Health check response."""
+    status: str = Field(..., description="System status")
+    database: bool = Field(..., description="Database connectivity")
+    redis: bool = Field(..., description="Redis connectivity")
+    timestamp: datetime = Field(default_factory=datetime.utcnow, description="Health check timestamp")
+
+
+class QueryHistoryItem(BaseModel):
+    """Query history item."""
+    timestamp: datetime
+    question: str
+    sql: Optional[str] = None
+    success: bool
+    execution_time_ms: Optional[float] = None
+    row_count: int = 0
+
+
+class QueryHistoryResponse(BaseModel):
+    """Query history response."""
+    items: List[QueryHistoryItem]
+    total: int
+
+
+class StreamEvent(BaseModel):
+    """Server-sent event for streaming."""
+    event: str = Field(..., description="Event type (planning, exploring, generating, executing, complete, error)")
+    data: Dict[str, Any] = Field(default_factory=dict, description="Event data")
+    timestamp: datetime = Field(default_factory=datetime.utcnow, description="Event timestamp")
