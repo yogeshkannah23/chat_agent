@@ -213,8 +213,13 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
     }
 
     try:
-        # Run graph
-        final_state = await agent_graph.ainvoke(initial_state)
+        # Run graph. recursion_limit is raised above LangGraph's default of
+        # 25 — this graph legitimately needs more steps than that: the
+        # schema exploration loop (up to max_iterations) plus up to
+        # MAX_SQL_ATTEMPTS full sql_generator -> sql_validator ->
+        # cost_estimator retry cycles (9 steps at the default of 3) is
+        # normal, bounded behavior, not a runaway loop.
+        final_state = await agent_graph.ainvoke(initial_state, config={"recursion_limit": 50})
 
         logger.info("Agent completed successfully")
         return final_state
@@ -267,8 +272,9 @@ async def stream_agent(question: str, max_iterations: int = 2):
     }
 
     try:
-        # Stream graph execution
-        async for event in agent_graph.astream(initial_state):
+        # Stream graph execution (see ainvoke call above for why
+        # recursion_limit is raised above LangGraph's default of 25)
+        async for event in agent_graph.astream(initial_state, config={"recursion_limit": 50}):
             yield event
 
         logger.info("Agent streaming completed")

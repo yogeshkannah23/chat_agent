@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     enable_docs: bool = True
 
+    # ERPNext (used by the login proxy to authenticate on the frontend's behalf)
+    erpnext_base_url: str = "http://development.localhost:3456"
+
     # Query Safety
     max_query_cost: int = 1000
     max_result_rows: int = 10000

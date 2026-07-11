@@ -8,9 +8,9 @@ import structlog
 from datetime import datetime
 
 from app.api.dependencies import get_current_user, get_optional_user
-from app.auth.erpnext_auth import ERPNextUser
-from app.models.requests import ChatRequest, QueryRequest
-from app.models.responses import QueryResponse, HealthResponse, StreamEvent
+from app.auth.erpnext_auth import ERPNextUser, login_to_erpnext, AuthenticationError
+from app.models.requests import ChatRequest, QueryRequest, LoginRequest
+from app.models.responses import QueryResponse, HealthResponse, StreamEvent, LoginResponse
 from app.agent.graph import run_agent, stream_agent
 from app.database.connection import check_db_health
 from app.cache.redis_cache import check_redis_health
@@ -19,6 +19,30 @@ from app.services.result_processor import process_results
 logger = structlog.get_logger()
 
 router = APIRouter()
+
+
+@router.post("/api/v1/auth/login", response_model=LoginResponse)
+async def login(request: LoginRequest):
+    """
+    Log in against ERPNext on the frontend's behalf and return the session ID
+    to use as the Authorization header on every subsequent request.
+
+    Args:
+        request: Username and password
+
+    Returns:
+        sid, username, and full_name
+    """
+    try:
+        result = await login_to_erpnext(request.username, request.password)
+        return LoginResponse(**result)
+
+    except AuthenticationError as e:
+        logger.warning("Login failed", username=request.username, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(e)
+        )
 
 
 @router.post("/api/v1/query", response_model=QueryResponse)
@@ -106,10 +130,65 @@ async def chat_stream(
         question=request.question
     )
 
+    # Per-node display metadata and which parts of that node's state delta
+    # are worth surfacing live to the frontend (beyond the generic message).
+    NODE_INFO = {
+        "table_selector": ("selecting_tables", "Selecting relevant tables..."),
+        "tool_executor": ("exploring", "Exploring database schema..."),
+        "join_path": ("resolving_joins", "Resolving join paths..."),
+        "planner": ("planning", "Creating execution plan..."),
+        "sql_generator": ("generating", "Generating SQL query..."),
+        "sql_validator": ("validating", "Validating query safety..."),
+        "cost_estimator": ("estimating", "Estimating query cost..."),
+        "sql_executor": ("executing", "Executing query..."),
+        "result_interpreter": ("interpreting", "Generating summary..."),
+    }
+
+    def build_detail(node_name: str, state_update: dict) -> dict:
+        """Pull the fields worth showing live for a given node's state delta."""
+        if node_name == "table_selector":
+            return {"identified_tables": state_update.get("identified_tables", [])}
+        if node_name == "tool_executor":
+            return {"exploration_iterations": state_update.get("exploration_iterations")}
+        if node_name == "join_path":
+            return {
+                "join_edges": state_update.get("join_edges", []),
+                "join_path_error": state_update.get("join_path_error"),
+            }
+        if node_name == "planner":
+            return {"plan": state_update.get("plan")}
+        if node_name == "sql_generator":
+            return {
+                "sql_query": state_update.get("sql_query"),
+                "attempt": state_update.get("sql_generation_attempts"),
+            }
+        if node_name == "sql_validator":
+            return {
+                "sql_validated": state_update.get("sql_validated"),
+                "validation_error": state_update.get("validation_error"),
+            }
+        if node_name == "cost_estimator":
+            return {
+                "cost_validated": state_update.get("cost_validated"),
+                "cost_info": state_update.get("cost_info"),
+            }
+        if node_name == "sql_executor":
+            return {
+                "row_count": len(state_update.get("query_results", []) or []),
+                "execution_time_ms": state_update.get("execution_time_ms"),
+            }
+        if node_name == "result_interpreter":
+            return {"summary": state_update.get("summary")}
+        return {}
+
     async def event_generator() -> AsyncGenerator[str, None]:
         """Generate SSE events from agent stream."""
+        # LangGraph's astream yields only each node's DELTA, not the full
+        # accumulated state — accumulate it here so the final "complete"
+        # event can carry the actual answer (summary, sql, results).
+        accumulated_state: dict = {}
+
         try:
-            # Send initial event
             yield {
                 "event": "start",
                 "data": json.dumps({
@@ -118,53 +197,41 @@ async def chat_stream(
                 })
             }
 
-            # Stream agent execution
             async for event in stream_agent(request.question):
-                # Parse event (node_name: state_update)
                 for node_name, state_update in event.items():
-                    event_type = "progress"
+                    if node_name == "__end__" or not isinstance(state_update, dict):
+                        continue
 
-                    # Map node names to event types
-                    if node_name == "planner":
-                        event_type = "planning"
-                        message = "Creating execution plan..."
-                    elif node_name == "tool_executor":
-                        event_type = "exploring"
-                        message = "Exploring database schema..."
-                    elif node_name == "sql_generator":
-                        event_type = "generating"
-                        message = "Generating SQL query..."
-                    elif node_name == "sql_validator":
-                        event_type = "validating"
-                        message = "Validating query safety..."
-                    elif node_name == "cost_estimator":
-                        event_type = "estimating"
-                        message = "Estimating query cost..."
-                    elif node_name == "sql_executor":
-                        event_type = "executing"
-                        message = "Executing query..."
-                    elif node_name == "result_interpreter":
-                        event_type = "interpreting"
-                        message = "Generating summary..."
-                    else:
-                        message = f"Processing {node_name}..."
+                    accumulated_state.update(state_update)
+
+                    event_type, message = NODE_INFO.get(node_name, ("progress", f"Processing {node_name}..."))
 
                     yield {
                         "event": event_type,
                         "data": json.dumps({
                             "message": message,
                             "node": node_name,
+                            "detail": build_detail(node_name, state_update),
                             "timestamp": datetime.utcnow().isoformat()
-                        })
+                        }, default=str)
                     }
 
-            # Send final complete event
+            # Final complete event carries the actual answer, built from the
+            # accumulated state across every node that ran.
             yield {
                 "event": "complete",
                 "data": json.dumps({
                     "message": "Query processing complete",
+                    "question": request.question,
+                    "sql": accumulated_state.get("sql_query"),
+                    "summary": accumulated_state.get("summary"),
+                    "results": accumulated_state.get("query_results", []),
+                    "row_count": len(accumulated_state.get("query_results", []) or []),
+                    "execution_time_ms": accumulated_state.get("execution_time_ms"),
+                    "cost_info": accumulated_state.get("cost_info"),
+                    "error": accumulated_state.get("error"),
                     "timestamp": datetime.utcnow().isoformat()
-                })
+                }, default=str)
             }
 
         except Exception as e:

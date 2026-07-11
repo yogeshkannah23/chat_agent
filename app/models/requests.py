@@ -20,3 +20,9 @@ class DirectSQLRequest(BaseModel):
     """Direct SQL execution request (admin only)."""
     sql: str = Field(..., min_length=1, description="SQL query to execute")
     skip_validation: bool = Field(default=False, description="Skip SQL validation (use with caution)")
+
+
+class LoginRequest(BaseModel):
+    """Login request model — proxied to ERPNext."""
+    username: str = Field(..., min_length=1, description="ERPNext username or email")
+    password: str = Field(..., min_length=1, description="ERPNext password")

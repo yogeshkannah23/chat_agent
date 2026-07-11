@@ -3,8 +3,10 @@ from typing import Optional, List
 from datetime import datetime, timedelta
 from pydantic import BaseModel
 import ast
+import httpx
 import structlog
 
+from app.config import settings
 from app.database.executor import execute_query
 from app.cache.redis_cache import get_user_roles_cache, set_user_roles_cache
 
@@ -229,3 +231,59 @@ async def authenticate_user(session_id: str) -> ERPNextUser:
         raise AuthenticationError("User not found or disabled")
 
     return user
+
+
+async def login_to_erpnext(username: str, password: str) -> dict:
+    """
+    Log in against ERPNext's own login API on the backend's behalf, so the
+    frontend never talks to ERPNext directly (avoids CORS and cross-origin
+    cookie issues — the frontend only ever calls this backend).
+
+    Args:
+        username: ERPNext username or email
+        password: ERPNext password
+
+    Returns:
+        dict with sid, username, full_name
+
+    Raises:
+        AuthenticationError: If credentials are invalid or ERPNext is unreachable
+    """
+    login_url = f"{settings.erpnext_base_url}/api/method/login"
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                login_url,
+                data={"usr": username, "pwd": password}
+            )
+    except httpx.RequestError as e:
+        logger.error("Could not reach ERPNext for login", url=login_url, error=str(e))
+        raise AuthenticationError(f"Could not reach ERPNext at {settings.erpnext_base_url}: {str(e)}")
+
+    if response.status_code != 200:
+        logger.warning("ERPNext login failed", username=username, status_code=response.status_code)
+        raise AuthenticationError("Invalid username or password")
+
+    def _unquote(value: Optional[str]) -> Optional[str]:
+        # Werkzeug wraps cookie values containing spaces/special chars in
+        # double quotes (RFC 6265 quoted-string form); httpx does not strip
+        # them automatically, so do it here.
+        if value and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            return value[1:-1]
+        return value
+
+    sid = _unquote(response.cookies.get("sid"))
+    if not sid or sid == "Guest":
+        logger.warning("ERPNext login returned no valid session", username=username)
+        raise AuthenticationError("Login did not return a valid session")
+
+    full_name = _unquote(response.cookies.get("full_name"))
+
+    logger.info("ERPNext login successful", username=username)
+
+    return {
+        "sid": sid,
+        "username": username,
+        "full_name": full_name
+    }

@@ -47,3 +47,10 @@ class StreamEvent(BaseModel):
     event: str = Field(..., description="Event type (planning, exploring, generating, executing, complete, error)")
     data: Dict[str, Any] = Field(default_factory=dict, description="Event data")
     timestamp: datetime = Field(default_factory=datetime.utcnow, description="Event timestamp")
+
+
+class LoginResponse(BaseModel):
+    """Login response — the sid the frontend must send as the Authorization header on every subsequent request."""
+    sid: str = Field(..., description="ERPNext session ID — pass as the Authorization header")
+    username: str = Field(..., description="Logged-in ERPNext username")
+    full_name: Optional[str] = Field(None, description="Logged-in user's full name")

@@ -58,3 +58,7 @@ logs/
 
 # Redis
 dump.rdb
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
