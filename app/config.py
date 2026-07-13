@@ -28,6 +28,17 @@ class Settings(BaseSettings):
     # OpenAI
     openai_api_key: str = ""
     openai_model: str = "gpt-4-turbo-preview"
+    embedding_model: str = "text-embedding-3-small"
+
+    # Qdrant (vector index for table descriptions)
+    qdrant_host: str = "localhost"
+    qdrant_port: int = 6333
+    qdrant_collection: str = "table_descriptions"
+
+    # Metadata SQLite (source of truth for table descriptions — separate
+    # from the read-only ERPNext MariaDB above; a lightweight app-owned
+    # store, so no extra DB service is needed)
+    metadata_db_path: str = "./data/metadata.db"
 
     # Application
     app_host: str = "0.0.0.0"
@@ -39,7 +50,7 @@ class Settings(BaseSettings):
     erpnext_base_url: str = "http://development.localhost:3456"
 
     # Query Safety
-    max_query_cost: int = 1000
+    max_query_cost: int = 1000000
     max_result_rows: int = 10000
 
     model_config = SettingsConfigDict(
@@ -55,6 +66,11 @@ class Settings(BaseSettings):
             f"mysql+pymysql://{self.mariadb_user}:{self.mariadb_password}"
             f"@{self.mariadb_host}:{self.mariadb_port}/{self.mariadb_database}"
         )
+
+    @property
+    def metadata_database_url(self) -> str:
+        """Construct metadata SQLite URL."""
+        return f"sqlite:///{self.metadata_db_path}"
 
     @property
     def redis_url(self) -> str:

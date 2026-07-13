@@ -1,5 +1,5 @@
 """API route definitions."""
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 from typing import AsyncGenerator
@@ -7,14 +7,23 @@ import json
 import structlog
 from datetime import datetime
 
-from app.api.dependencies import get_current_user, get_optional_user
+from app.api.dependencies import get_current_user, get_current_admin, get_optional_user
 from app.auth.erpnext_auth import ERPNextUser, login_to_erpnext, AuthenticationError
-from app.models.requests import ChatRequest, QueryRequest, LoginRequest
-from app.models.responses import QueryResponse, HealthResponse, StreamEvent, LoginResponse
+from app.models.requests import (
+    ChatRequest, QueryRequest, LoginRequest,
+    TableDescriptionUpdateRequest, TableEnabledUpdateRequest
+)
+from app.models.responses import (
+    QueryResponse, HealthResponse, StreamEvent, LoginResponse,
+    TableDescriptionItem, TableDescriptionHistoryItem, GenerateDescriptionResponse,
+    TableDescriptionListResponse
+)
 from app.agent.graph import run_agent, stream_agent
 from app.database.connection import check_db_health
 from app.cache.redis_cache import check_redis_health
 from app.services.result_processor import process_results
+from app.services import table_description_service
+from app.tools.schema_explorer import list_tables_impl
 
 logger = structlog.get_logger()
 
@@ -41,6 +50,181 @@ async def login(request: LoginRequest):
         logger.warning("Login failed", username=request.username, error=str(e))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(e)
+        )
+
+
+@router.get("/api/v1/table-descriptions", response_model=TableDescriptionListResponse)
+async def get_table_descriptions(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    List every table paired with its current description (null if unset),
+    paginated (100 per page max). Tables with 0 rows default to excluded
+    from vector search unless explicitly re-enabled.
+
+    Args:
+        offset: Number of tables to skip
+        limit: Page size, capped at 100
+        user: Authenticated admin user
+
+    Returns:
+        A page of table/description pairs plus the total table count
+    """
+    try:
+        all_tables = await list_tables_impl()
+        return await table_description_service.list_descriptions(all_tables, offset, limit)
+
+    except Exception as e:
+        logger.error("List table descriptions error", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.get("/api/v1/table-descriptions/{table_name}/history", response_model=list[TableDescriptionHistoryItem])
+async def get_table_description_history(
+    table_name: str,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Get every past version of a table's description, newest first.
+
+    Args:
+        table_name: Name of the table
+        user: Authenticated admin user
+
+    Returns:
+        List of description versions
+    """
+    try:
+        return table_description_service.get_history(table_name)
+
+    except Exception as e:
+        logger.error("Table description history error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.put("/api/v1/table-descriptions/{table_name}", response_model=TableDescriptionItem)
+async def update_table_description(
+    table_name: str,
+    request: TableDescriptionUpdateRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Set or update a table's description. Records a new version in the
+    metadata store and re-embeds the description into the Qdrant vector
+    index used by table selection.
+
+    Args:
+        table_name: Name of the table
+        request: New description text
+        user: Authenticated admin user
+
+    Returns:
+        The newly saved description
+    """
+    try:
+        all_tables = await list_tables_impl()
+        if table_name not in all_tables:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Table '{table_name}' does not exist"
+            )
+
+        return await table_description_service.set_description(
+            table_name, request.description, user.username
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Update table description error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.put("/api/v1/table-descriptions/{table_name}/enabled")
+async def update_table_enabled(
+    table_name: str,
+    request: TableEnabledUpdateRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Include/exclude a table from vector search. Disabling removes its point
+    from Qdrant but leaves its description history in SQLite untouched;
+    re-enabling re-embeds the current description back in.
+
+    Args:
+        table_name: Name of the table
+        request: Desired enabled state
+        user: Authenticated admin user
+
+    Returns:
+        The new enabled state
+    """
+    try:
+        all_tables = await list_tables_impl()
+        if table_name not in all_tables:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Table '{table_name}' does not exist"
+            )
+
+        await table_description_service.set_enabled(table_name, request.enabled)
+        return {"table_name": table_name, "enabled": request.enabled}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Update table enabled error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.post("/api/v1/table-descriptions/{table_name}/generate", response_model=GenerateDescriptionResponse)
+async def generate_table_description(
+    table_name: str,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Auto-draft a description for a table from its columns and 5 most recent
+    rows. Returned for review — does not save or re-embed anything.
+
+    Args:
+        table_name: Name of the table
+        user: Authenticated admin user
+
+    Returns:
+        The generated description text
+    """
+    try:
+        all_tables = await list_tables_impl()
+        if table_name not in all_tables:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Table '{table_name}' does not exist"
+            )
+
+        description = await table_description_service.generate_description(table_name)
+        return GenerateDescriptionResponse(table_name=table_name, description=description)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Generate table description error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
         )
 
@@ -147,7 +331,10 @@ async def chat_stream(
     def build_detail(node_name: str, state_update: dict) -> dict:
         """Pull the fields worth showing live for a given node's state delta."""
         if node_name == "table_selector":
-            return {"identified_tables": state_update.get("identified_tables", [])}
+            return {
+                "identified_tables": state_update.get("identified_tables", []),
+                "prompt": state_update.get("table_selector_prompt"),
+            }
         if node_name == "tool_executor":
             return {"exploration_iterations": state_update.get("exploration_iterations")}
         if node_name == "join_path":
@@ -156,11 +343,15 @@ async def chat_stream(
                 "join_path_error": state_update.get("join_path_error"),
             }
         if node_name == "planner":
-            return {"plan": state_update.get("plan")}
+            return {
+                "plan": state_update.get("plan"),
+                "prompt": state_update.get("planner_prompt"),
+            }
         if node_name == "sql_generator":
             return {
                 "sql_query": state_update.get("sql_query"),
                 "attempt": state_update.get("sql_generation_attempts"),
+                "prompt": state_update.get("sql_generator_prompt"),
             }
         if node_name == "sql_validator":
             return {
@@ -178,7 +369,10 @@ async def chat_stream(
                 "execution_time_ms": state_update.get("execution_time_ms"),
             }
         if node_name == "result_interpreter":
-            return {"summary": state_update.get("summary")}
+            return {
+                "summary": state_update.get("summary"),
+                "prompt": state_update.get("summarizer_prompt"),
+            }
         return {}
 
     async def event_generator() -> AsyncGenerator[str, None]:

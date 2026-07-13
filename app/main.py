@@ -7,7 +7,10 @@ import structlog
 from app.config import settings
 from app.api.routes import router
 from app.database.connection import init_db, close_db
+from app.database.metadata_db import init_metadata_db, close_metadata_db
 from app.cache.redis_cache import init_redis, close_redis
+from app.vectorstore.qdrant_client import ensure_collection, collection_point_count
+from app.services.table_description_service import reindex_all
 
 logger = structlog.get_logger()
 
@@ -32,6 +35,29 @@ async def lifespan(app: FastAPI):
         logger.error("Failed to initialize Redis", error=str(e))
         raise
 
+    try:
+        await init_metadata_db()
+        logger.info("Metadata database initialized")
+    except Exception as e:
+        logger.error("Failed to initialize metadata database", error=str(e))
+        raise
+
+    try:
+        await ensure_collection()
+        # Safety net: if descriptions already exist in the metadata DB but
+        # the Qdrant collection is empty (fresh Qdrant volume, or first run
+        # after this feature was added), rebuild the index from the source
+        # of truth instead of leaving table selection with nothing to search.
+        if await collection_point_count() == 0:
+            reindexed = await reindex_all()
+            if reindexed:
+                logger.info("Backfilled Qdrant from metadata database", count=reindexed)
+        logger.info("Qdrant initialized")
+    except Exception as e:
+        # Non-fatal: table selection falls back to the full table list when
+        # vector search is unavailable, so don't block startup on this.
+        logger.error("Failed to initialize Qdrant", error=str(e))
+
     logger.info("Server startup complete")
 
     yield
@@ -50,6 +76,12 @@ async def lifespan(app: FastAPI):
         logger.info("Redis closed")
     except Exception as e:
         logger.error("Error closing Redis", error=str(e))
+
+    try:
+        await close_metadata_db()
+        logger.info("Metadata database closed")
+    except Exception as e:
+        logger.error("Error closing metadata database", error=str(e))
 
     logger.info("Server shutdown complete")
 

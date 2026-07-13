@@ -12,7 +12,9 @@ logger = structlog.get_logger()
 
 async def list_tables_impl() -> List[str]:
     """
-    Get list of all tables in the database.
+    Get list of all non-empty tables in the database. Tables with no rows
+    are excluded — there's nothing for the agent to query, explore, or
+    describe there, so they'd only ever be noise in table selection.
 
     Returns:
         List of table names
@@ -29,6 +31,7 @@ async def list_tables_impl() -> List[str]:
     FROM INFORMATION_SCHEMA.TABLES
     WHERE TABLE_SCHEMA = DATABASE()
     AND TABLE_TYPE = 'BASE TABLE'
+    AND TABLE_ROWS > 0
     ORDER BY TABLE_NAME
     """
 
@@ -306,6 +309,73 @@ async def sample_rows_impl(table_name: str, limit: int = 5) -> List[Dict[str, An
 
     logger.info("Sample rows retrieved", table=table_name, count=len(results))
     return results
+
+
+async def recent_sample_rows_impl(table_name: str, limit: int = 5) -> List[Dict[str, Any]]:
+    """
+    Get the most recently created/modified rows from a table — used to
+    auto-draft a table description from real, representative data instead of
+    whatever rows happen to be first (sample_rows_impl has no ordering).
+
+    Args:
+        table_name: Name of the table
+        limit: Number of rows to return (max 10)
+
+    Returns:
+        List of recent rows
+    """
+    table_name = sanitize_table_name(table_name)
+    limit = min(limit, 10)
+
+    columns = await describe_table_impl(table_name)
+    column_names = {c["name"] for c in columns}
+
+    # ERPNext doctype tables almost always have these; prefer whichever
+    # exists so "recent" actually means recent, falling back to an
+    # unordered sample for tables that have neither (e.g. child/report tables).
+    order_column = next((c for c in ("modified", "creation") if c in column_names), None)
+
+    if order_column:
+        order_column = sanitize_column_name(order_column)
+        query = f"SELECT * FROM `{table_name}` ORDER BY `{order_column}` DESC LIMIT :limit"
+    else:
+        query = f"SELECT * FROM `{table_name}` LIMIT :limit"
+
+    results = await execute_query(query, {"limit": limit})
+
+    logger.info("Recent sample rows retrieved", table=table_name, count=len(results))
+    return results
+
+
+async def get_table_row_counts_impl() -> Dict[str, int]:
+    """
+    Get an approximate row count for every table in one query — used to
+    decide whether a table is empty (INFORMATION_SCHEMA.TABLE_ROWS is an
+    InnoDB estimate, not exact, but that's fine for an empty-vs-not check).
+
+    Returns:
+        Dict mapping table name to estimated row count
+    """
+    cached = await get_schema_cache("table_row_counts")
+    if cached:
+        return cached
+
+    logger.info("Fetching table row counts")
+
+    query = """
+    SELECT TABLE_NAME as table_name, TABLE_ROWS as row_count
+    FROM INFORMATION_SCHEMA.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_TYPE = 'BASE TABLE'
+    """
+
+    results = await execute_query(query)
+    counts = {row["table_name"]: int(row["row_count"] or 0) for row in results}
+
+    await set_schema_cache("table_row_counts", counts)
+
+    logger.info("Table row counts retrieved", count=len(counts))
+    return counts
 
 
 async def get_indexes_impl(table_name: str) -> List[Dict[str, Any]]:

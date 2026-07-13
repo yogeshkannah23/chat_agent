@@ -26,3 +26,13 @@ class LoginRequest(BaseModel):
     """Login request model — proxied to ERPNext."""
     username: str = Field(..., min_length=1, description="ERPNext username or email")
     password: str = Field(..., min_length=1, description="ERPNext password")
+
+
+class TableDescriptionUpdateRequest(BaseModel):
+    """Request to set/update a table's description."""
+    description: str = Field(..., min_length=1, max_length=4000, description="Human-written description of the table's contents")
+
+
+class TableEnabledUpdateRequest(BaseModel):
+    """Request to include/exclude a table from vector search."""
+    enabled: bool = Field(..., description="Whether the table should be searchable via vector similarity")

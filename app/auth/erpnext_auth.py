@@ -280,10 +280,13 @@ async def login_to_erpnext(username: str, password: str) -> dict:
 
     full_name = _unquote(response.cookies.get("full_name"))
 
+    roles = await get_user_roles(username)
+
     logger.info("ERPNext login successful", username=username)
 
     return {
         "sid": sid,
         "username": username,
-        "full_name": full_name
+        "full_name": full_name,
+        "roles": roles
     }

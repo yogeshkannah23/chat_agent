@@ -54,3 +54,38 @@ class LoginResponse(BaseModel):
     sid: str = Field(..., description="ERPNext session ID — pass as the Authorization header")
     username: str = Field(..., description="Logged-in ERPNext username")
     full_name: Optional[str] = Field(None, description="Logged-in user's full name")
+    roles: List[str] = Field(default_factory=list, description="Logged-in user's ERPNext roles")
+
+
+class TableDescriptionItem(BaseModel):
+    """A table paired with its current description, if one has been set."""
+    table_name: str
+    description: Optional[str] = None
+    version: Optional[int] = None
+    updated_by: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    enabled: bool = True
+    row_count: int = 0
+
+
+class TableDescriptionListResponse(BaseModel):
+    """Paginated list of table descriptions."""
+    items: List[TableDescriptionItem]
+    total: int = Field(..., description="Total number of tables (across all pages)")
+    offset: int
+    limit: int
+
+
+class GenerateDescriptionResponse(BaseModel):
+    """Auto-drafted description text — not yet saved."""
+    table_name: str
+    description: str
+
+
+class TableDescriptionHistoryItem(BaseModel):
+    """A single past version of a table's description."""
+    table_name: str
+    description: str
+    version: int
+    updated_by: Optional[str] = None
+    updated_at: datetime

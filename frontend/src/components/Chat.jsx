@@ -13,7 +13,7 @@ const SUGGESTIONS = [
   'What items are currently out of stock?',
 ]
 
-export default function Chat() {
+export default function Chat({ onManageTables }) {
   const { auth, logout } = useAuth()
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
@@ -92,6 +92,9 @@ export default function Chat() {
           <span className="brand-name">ERPNext AI Reporting</span>
         </div>
         <div className="chat-header-user">
+          {onManageTables && (
+            <button className="tdesc-back" onClick={onManageTables}>Manage Tables</button>
+          )}
           <div className="user-avatar">{initial}</div>
           <span className="user-name">{auth.fullName || auth.username}</span>
           <button className="icon-button" onClick={logout} title="Sign out">

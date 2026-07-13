@@ -14,6 +14,14 @@ class AgentState(TypedDict):
     join_edges: List[Dict[str, str]]
     join_path_error: Optional[str]
 
+    # The exact {role, content} messages sent to the LLM at each step that
+    # calls it — surfaced to the UI so the actual prompt is inspectable,
+    # not just the result.
+    table_selector_prompt: List[Dict[str, str]]
+    planner_prompt: List[Dict[str, str]]
+    sql_generator_prompt: List[Dict[str, str]]
+    summarizer_prompt: List[Dict[str, str]]
+
     # Schema exploration phase
     schema_context: List[str]
     exploration_iterations: int

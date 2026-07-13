@@ -49,6 +49,68 @@ export async function fetchTables(sid) {
   return response.json()
 }
 
+export async function fetchTableDescriptions(sid, offset = 0, limit = 100) {
+  const params = new URLSearchParams({ offset, limit })
+  const response = await fetch(`/api/v1/table-descriptions?${params}`, {
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function fetchTableDescriptionHistory(sid, tableName) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/history`, {
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function updateTableDescription(sid, tableName, description) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ description }),
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function updateTableEnabled(sid, tableName, enabled) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/enabled`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ enabled }),
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function generateTableDescription(sid, tableName) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/generate`, {
+    method: 'POST',
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
 /**
  * Stream a chat question via SSE. The backend's /api/v1/chat endpoint needs
  * a POST body + custom Authorization header, which the native EventSource
