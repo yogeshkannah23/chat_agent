@@ -8,7 +8,14 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (username, password) => {
     const result = await apiLogin(username, password)
-    const authData = { sid: result.sid, username: result.username, fullName: result.full_name }
+    const roles = result.roles || []
+    const authData = {
+      sid: result.sid,
+      username: result.username,
+      fullName: result.full_name,
+      roles,
+      isAdmin: roles.includes('System Manager') || result.username === 'Administrator',
+    }
     storeAuth(authData)
     setAuth(authData)
     return authData

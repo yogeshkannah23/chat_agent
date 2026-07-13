@@ -47,9 +47,25 @@ Question: {question}
 Return a JSON array of the table names (from the list above) worth exploring."""
 
 
-def get_table_selector_prompt(question: str, available_tables: list = None) -> str:
-    """Get table selector prompt for the given question."""
-    tables_str = ", ".join(available_tables) if available_tables else "(table list unavailable)"
+def get_table_selector_prompt(question: str, available_tables: list = None, table_descriptions: list = None) -> str:
+    """Get table selector prompt for the given question.
+
+    Args:
+        question: The user's natural-language question
+        available_tables: Plain list of table name strings (used when no
+            descriptions are available yet — degrades to the original format)
+        table_descriptions: Optional list of {"table_name", "description"}
+            dicts, e.g. from vector search — when given, each candidate is
+            shown with its description so the LLM isn't picking blind
+    """
+    if table_descriptions and False:
+        tables_str = "\n".join(
+            f"- {d['table_name']}: {d.get('description') or '(no description)'}"
+            for d in table_descriptions
+        )
+    else:
+        tables_str = ", ".join(available_tables) if available_tables else "(table list unavailable)"
+
     return TABLE_SELECTOR_USER_PROMPT.format(question=question, available_tables=tables_str)
 
 

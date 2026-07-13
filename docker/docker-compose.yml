@@ -18,12 +18,19 @@ services:
       - REDIS_PORT=6379
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4-turbo-preview}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - METADATA_DB_PATH=${METADATA_DB_PATH:-/app/data/metadata.db}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ENABLE_DOCS=${ENABLE_DOCS:-true}
     env_file:
       - ../.env
+    volumes:
+      - metadata-db-data:/app/data
     depends_on:
       - redis
+      - qdrant
     restart: unless-stopped
     networks:
       - erpnext-network
@@ -40,8 +47,21 @@ services:
     networks:
       - erpnext-network
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: erpnext-ai-qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+    networks:
+      - erpnext-network
+
 volumes:
   redis-data:
+  qdrant-data:
+  metadata-db-data:
 
 networks:
   erpnext-network:

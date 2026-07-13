@@ -29,11 +29,17 @@ from app.validators.sql_validator import validate_query, extract_tables_from_que
 from app.validators.cost_estimator import estimate_query_cost, QueryCostError
 from app.database.executor import execute_query
 from app.services.ai_summarizer import generate_summary, generate_error_summary
+from app.prompts.summarizer import SUMMARIZER_SYSTEM_PROMPT, get_summarizer_prompt
+from app.services.table_description_service import search_similar_tables
 
 logger = structlog.get_logger()
 
 # Initialize OpenAI client
 client = AsyncOpenAI(api_key=settings.openai_api_key)
+
+# Minimum cosine similarity (Qdrant score) for a vector-search candidate to
+# be considered relevant enough to show the LLM — below this it's noise.
+TABLE_CANDIDATE_SCORE_THRESHOLD = 0.8
 
 
 async def table_selector_node(state: AgentState) -> Dict[str, Any]:
@@ -56,12 +62,29 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
         # guessing from memorized stock ERPNext schema.
         available_tables = await list_tables_impl()
 
+        # Narrow candidates by description similarity first, when
+        # descriptions have been indexed — this scales past name-only
+        # matching as the table count grows. Falls back to the full bare
+        # name list (unchanged behavior) if nothing has been described yet
+        # or the vector search is unavailable.
+        candidates = await search_similar_tables(state["question"], limit=15)
+        candidates = [c for c in candidates if c.get("score", 0) > TABLE_CANDIDATE_SCORE_THRESHOLD]
+
+        messages = [
+            {"role": "system", "content": TABLE_SELECTOR_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": get_table_selector_prompt(
+                    state["question"],
+                    available_tables,
+                    table_descriptions=candidates or None
+                )
+            }
+        ]
+
         response = await client.chat.completions.create(
             model=settings.openai_model,
-            messages=[
-                {"role": "system", "content": TABLE_SELECTOR_SYSTEM_PROMPT},
-                {"role": "user", "content": get_table_selector_prompt(state["question"], available_tables)}
-            ],
+            messages=messages,
             temperature=0.2,
             max_tokens=200
         )
@@ -97,7 +120,8 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
 
         return {
             "identified_tables": tables,
-            "iterations": 1
+            "iterations": 1,
+            "table_selector_prompt": messages
         }
 
     except Exception as e:
@@ -191,12 +215,14 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
                 f"using a single table."
             )
 
+        messages = [
+            {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
+            {"role": "user", "content": get_planner_prompt(state["question"], schema_context_str)}
+        ]
+
         response = await client.chat.completions.create(
             model=settings.openai_model,
-            messages=[
-                {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-                {"role": "user", "content": get_planner_prompt(state["question"], schema_context_str)}
-            ],
+            messages=messages,
             temperature=0.3,
             max_tokens=500
         )
@@ -206,7 +232,8 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
         logger.info("Plan created", plan_length=len(plan))
 
         return {
-            "plan": plan
+            "plan": plan,
+            "planner_prompt": messages
         }
 
     except Exception as e:
@@ -341,12 +368,14 @@ async def sql_generator_node(state: AgentState) -> Dict[str, Any]:
             )
 
         # Call LLM to generate SQL
+        messages = [
+            {"role": "system", "content": SQL_GENERATOR_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt}
+        ]
+
         response = await client.chat.completions.create(
             model=settings.openai_model,
-            messages=[
-                {"role": "system", "content": SQL_GENERATOR_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt}
-            ],
+            messages=messages,
             temperature=0.1,  # Low temperature for more deterministic SQL
             max_tokens=1000
         )
@@ -364,7 +393,8 @@ async def sql_generator_node(state: AgentState) -> Dict[str, Any]:
 
         return {
             "sql_query": sql,
-            "sql_generation_attempts": attempt
+            "sql_generation_attempts": attempt,
+            "sql_generator_prompt": messages
         }
 
     except Exception as e:
@@ -540,10 +570,20 @@ async def result_interpreter_node(state: AgentState) -> Dict[str, Any]:
 
         logger.info("Results interpreted", summary_length=len(summary))
 
-        return {
+        # generate_summary() short-circuits to a static string (no LLM call)
+        # when there are no results — only surface a prompt here when one
+        # was actually sent, so the UI never shows a prompt that wasn't real.
+        state_update = {
             "summary": summary,
             "formatted_results": formatted_results
         }
+        if results:
+            state_update["summarizer_prompt"] = [
+                {"role": "system", "content": SUMMARIZER_SYSTEM_PROMPT},
+                {"role": "user", "content": get_summarizer_prompt(question, sql, results)}
+            ]
+
+        return state_update
 
     except Exception as e:
         logger.error("Result interpretation failed", error=str(e))

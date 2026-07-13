@@ -24,6 +24,13 @@ def table_to_doctype(table_name: str) -> str:
     return table_name
 
 
+def is_admin(user: ERPNextUser) -> bool:
+    """Whether the user is a System Manager or the Administrator account —
+    the same superuser check already applied inline in check_table_permission
+    below, factored out for reuse by admin-only endpoints."""
+    return "System Manager" in user.roles or user.username == "Administrator"
+
+
 async def check_table_permission(
     user: ERPNextUser,
     table_name: str

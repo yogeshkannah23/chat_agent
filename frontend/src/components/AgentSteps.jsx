@@ -59,18 +59,33 @@ function truncate(str, n) {
   return str.length > n ? str.slice(0, n) + '…' : str
 }
 
+function PromptDetail({ prompt }) {
+  if (!prompt?.length) return null
+  return (
+    <details className="answer-sql step-detail-prompt">
+      <summary>Prompt sent to LLM</summary>
+      {prompt.map((m, i) => (
+        <div className="prompt-message" key={i}>
+          <div className="prompt-role">{m.role}</div>
+          <pre className="step-detail-code">{m.content}</pre>
+        </div>
+      ))}
+    </details>
+  )
+}
+
 function StepDetail({ step }) {
   const { node, detail } = step
   if (!detail) return null
 
+  let body = null
+
   if (node === 'planner' && detail.plan) {
-    return <pre className="step-detail-text">{detail.plan}</pre>
-  }
-  if (node === 'sql_generator' && detail.sql_query) {
-    return <pre className="step-detail-code">{detail.sql_query}</pre>
-  }
-  if (node === 'join_path' && detail.join_edges?.length) {
-    return (
+    body = <pre className="step-detail-text">{detail.plan}</pre>
+  } else if (node === 'sql_generator' && detail.sql_query) {
+    body = <pre className="step-detail-code">{detail.sql_query}</pre>
+  } else if (node === 'join_path' && detail.join_edges?.length) {
+    body = (
       <ul className="step-detail-list">
         {detail.join_edges.map((e, i) => (
           <li key={i}>
@@ -81,20 +96,26 @@ function StepDetail({ step }) {
         ))}
       </ul>
     )
-  }
-  if (node === 'cost_estimator' && detail.cost_info) {
-    return <pre className="step-detail-code">{JSON.stringify(detail.cost_info, null, 2)}</pre>
-  }
-  if (node === 'table_selector' && detail.identified_tables?.length) {
-    return (
+  } else if (node === 'cost_estimator' && detail.cost_info) {
+    body = <pre className="step-detail-code">{JSON.stringify(detail.cost_info, null, 2)}</pre>
+  } else if (node === 'table_selector' && detail.identified_tables?.length) {
+    body = (
       <div className="step-detail-tags">
         {detail.identified_tables.map((t) => (
           <span className="tag" key={t}>{t}</span>
         ))}
       </div>
     )
+  } else if (!detail.prompt) {
+    body = <pre className="step-detail-code">{JSON.stringify(detail, null, 2)}</pre>
   }
-  return <pre className="step-detail-code">{JSON.stringify(detail, null, 2)}</pre>
+
+  return (
+    <>
+      {body}
+      <PromptDetail prompt={detail.prompt} />
+    </>
+  )
 }
 
 function StepRow({ step, isLast }) {
