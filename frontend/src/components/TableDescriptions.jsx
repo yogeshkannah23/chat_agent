@@ -3,11 +3,14 @@ import { useAuth } from '../AuthContext'
 import {
   fetchTableDescriptions,
   fetchTableDescriptionHistory,
+  fetchTableRulesHistory,
   updateTableDescription,
   updateTableEnabled,
+  updateTableRules,
   generateTableDescription,
+  bulkUpdateTableEnabled,
 } from '../api'
-import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle } from './Icons'
+import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle, IconRule } from './Icons'
 
 function TableCard({ sid, item, onSaved, onToggled }) {
   const [description, setDescription] = useState(item.description || '')
@@ -19,6 +22,15 @@ function TableCard({ sid, item, onSaved, onToggled }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(false)
+
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [rules, setRules] = useState(item.rules || '')
+  const [savingRules, setSavingRules] = useState(false)
+  const [rulesSavedAt, setRulesSavedAt] = useState(null)
+  const [rulesHistoryOpen, setRulesHistoryOpen] = useState(false)
+  const [rulesHistory, setRulesHistory] = useState(null)
+  const [rulesHistoryLoading, setRulesHistoryLoading] = useState(false)
+  const rulesDirty = rules !== (item.rules || '')
 
   const dirty = description !== (item.description || '')
 
@@ -82,15 +94,101 @@ function TableCard({ sid, item, onSaved, onToggled }) {
     }
   }
 
+  async function handleSaveRules() {
+    if (!rules.trim() || savingRules) return
+    setSavingRules(true)
+    setError(null)
+    try {
+      const updated = await updateTableRules(sid, item.table_name, rules.trim())
+      setRulesSavedAt(Date.now())
+      onSaved(item.table_name, { rules: updated.rules, rules_version: updated.version })
+      if (rulesHistory) setRulesHistory(null) // stale — refetch next time it's opened
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSavingRules(false)
+    }
+  }
+
+  async function toggleRulesHistory() {
+    const next = !rulesHistoryOpen
+    setRulesHistoryOpen(next)
+    if (next && !rulesHistory) {
+      setRulesHistoryLoading(true)
+      try {
+        setRulesHistory(await fetchTableRulesHistory(sid, item.table_name))
+      } catch (err) {
+        setError(err.message)
+      } finally {
+        setRulesHistoryLoading(false)
+      }
+    }
+  }
+
   return (
     <div className={`tdesc-card ${!item.enabled ? 'tdesc-card-disabled' : ''}`}>
       <div className="tdesc-card-head">
         <code className="tdesc-name">{item.table_name}</code>
-        <label className="tdesc-switch" title={item.enabled ? 'Included in vector search' : 'Excluded from vector search'}>
-          <input type="checkbox" checked={item.enabled} disabled={toggling} onChange={handleToggle} />
-          <span className="tdesc-switch-track"><span className="tdesc-switch-thumb" /></span>
-        </label>
+        <div className="tdesc-card-head-actions">
+          <button
+            className={`tdesc-rules-toggle ${rulesOpen ? 'tdesc-rules-toggle-open' : ''}`}
+            onClick={() => setRulesOpen((v) => !v)}
+            title="Rules for the planner to apply to this table"
+          >
+            <IconRule width={14} height={14} />
+            {item.rules && <span className="tdesc-rules-dot" />}
+          </button>
+          <label className="tdesc-switch" title={item.enabled ? 'Included in vector search' : 'Excluded from vector search'}>
+            <input type="checkbox" checked={item.enabled} disabled={toggling} onChange={handleToggle} />
+            <span className="tdesc-switch-track"><span className="tdesc-switch-thumb" /></span>
+          </label>
+        </div>
       </div>
+
+      {rulesOpen && (
+        <div className="tdesc-rules-panel">
+          <textarea
+            className="tdesc-textarea"
+            rows={2}
+            placeholder='Rules the planner must apply for this table, e.g. "Always filter by docstatus = 1 (exclude drafts/cancelled)."'
+            value={rules}
+            onChange={(e) => setRules(e.target.value)}
+          />
+          <div className="tdesc-actions">
+            <button
+              className="btn-primary tdesc-save"
+              disabled={!rulesDirty || !rules.trim() || savingRules}
+              onClick={handleSaveRules}
+            >
+              {savingRules ? 'Saving…' : 'Save rules'}
+            </button>
+            {item.rules_version && (
+              <button className="tdesc-history-toggle" onClick={toggleRulesHistory} title="View rules history">
+                v{item.rules_version}
+                <IconChevron width={12} height={12} className={rulesHistoryOpen ? 'tl-toggle-open' : ''} />
+              </button>
+            )}
+            {!rulesDirty && rulesSavedAt && (
+              <span className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> Saved</span>
+            )}
+          </div>
+
+          {rulesHistoryOpen && (
+            <div className="tdesc-history">
+              {rulesHistoryLoading && <div className="tdesc-history-empty">Loading…</div>}
+              {rulesHistory && rulesHistory.length === 0 && <div className="tdesc-history-empty">No history yet.</div>}
+              {rulesHistory && rulesHistory.map((h) => (
+                <div className="tdesc-history-item" key={h.version}>
+                  <div className="tdesc-history-meta">
+                    v{h.version} · {h.updated_by || 'unknown'} · {new Date(h.updated_at).toLocaleString()}
+                  </div>
+                  <div className="tdesc-history-text">{h.rules}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {item.row_count === 0 && (
         <span className="tdesc-empty-tag">Empty table (0 rows){!item.enabled ? ' — excluded by default' : ''}</span>
@@ -151,23 +249,52 @@ function TableCard({ sid, item, onSaved, onToggled }) {
 
 const PAGE_SIZE = 100
 
+// null = no filter, true = only included, false = only excluded
+function filterToEnabled(filter) {
+  if (filter === 'enabled') return true
+  if (filter === 'disabled') return false
+  return undefined
+}
+
 export default function TableDescriptions({ onBack }) {
   const { auth, logout } = useAuth()
   const [items, setItems] = useState(null)
   const [total, setTotal] = useState(0)
+  const [enabledCount, setEnabledCount] = useState(0)
+  const [disabledCount, setDisabledCount] = useState(0)
   const [page, setPage] = useState(0)
+  const [filter, setFilter] = useState('all') // 'all' | 'enabled' | 'disabled'
   const [error, setError] = useState(null)
+  const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkMessage, setBulkMessage] = useState(null)
 
+  // Debounce the search box so it doesn't fire a request per keystroke.
   useEffect(() => {
+    const t = setTimeout(() => {
+      setSearch(searchInput)
+      setPage(0)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [searchInput])
+
+  function reload() {
     setItems(null)
-    fetchTableDescriptions(auth.sid, page * PAGE_SIZE, PAGE_SIZE)
+    return fetchTableDescriptions(auth.sid, { offset: page * PAGE_SIZE, limit: PAGE_SIZE, enabled: filterToEnabled(filter), search })
       .then((res) => {
         setItems(res.items)
         setTotal(res.total)
+        setEnabledCount(res.enabled_count)
+        setDisabledCount(res.disabled_count)
       })
       .catch((err) => setError(err.message))
-  }, [auth.sid, page])
+  }
+
+  useEffect(() => {
+    reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.sid, page, filter, search])
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const rangeStart = total === 0 ? 0 : page * PAGE_SIZE + 1
@@ -183,11 +310,36 @@ export default function TableDescriptions({ onBack }) {
     setItems((prev) =>
       prev.map((it) => (it.table_name === tableName ? { ...it, enabled } : it))
     )
+    setEnabledCount((c) => c + (enabled ? 1 : -1))
+    setDisabledCount((c) => c + (enabled ? -1 : 1))
   }
 
-  const filtered = items?.filter((it) =>
-    it.table_name.toLowerCase().includes(search.toLowerCase())
-  )
+  function toggleFilter(next) {
+    setFilter((current) => (current === next ? 'all' : next))
+    setPage(0)
+  }
+
+  async function handleBulk(enabled) {
+    if (bulkBusy) return
+    setBulkBusy(true)
+    setBulkMessage(null)
+    setError(null)
+    try {
+      const res = await bulkUpdateTableEnabled(auth.sid, {
+        enabled,
+        enabledFilter: filterToEnabled(filter),
+        search,
+      })
+      setBulkMessage(`${res.updated_count} table(s) ${enabled ? 'included' : 'excluded'}`)
+      await reload()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const filtered = items
 
   return (
     <div className="chat-screen">
@@ -212,15 +364,51 @@ export default function TableDescriptions({ onBack }) {
           without touching its saved description.
         </p>
 
+        <div className="tstats-row">
+          <button
+            className={`tstat tstat-used tstat-clickable ${filter === 'enabled' ? 'tstat-active' : ''}`}
+            onClick={() => toggleFilter('enabled')}
+            title="Show only included tables"
+          >
+            <span className="tstat-value">{enabledCount}</span>
+            <span className="tstat-label">included in vector search</span>
+          </button>
+          <button
+            className={`tstat tstat-unused tstat-clickable ${filter === 'disabled' ? 'tstat-active' : ''}`}
+            onClick={() => toggleFilter('disabled')}
+            title="Show only excluded tables"
+          >
+            <span className="tstat-value">{disabledCount}</span>
+            <span className="tstat-label">excluded from vector search</span>
+          </button>
+          <button
+            className={`tstat tstat-total tstat-clickable ${filter === 'all' ? 'tstat-active' : ''}`}
+            onClick={() => toggleFilter('all')}
+            title="Show all tables"
+          >
+            <span className="tstat-value">{total}</span>
+            <span className="tstat-label">total tables{filter !== 'all' ? ' (filtered)' : ''}</span>
+          </button>
+        </div>
+
         <div className="tdesc-toolbar">
           <div className="tdesc-search-bar">
             <IconSearch width={14} height={14} />
             <input
               type="text"
-              placeholder="Filter this page…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search table names…"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
             />
+          </div>
+
+          <div className="tdesc-bulk-actions">
+            <button className="tdesc-page-btn" disabled={bulkBusy || total === 0} onClick={() => handleBulk(true)}>
+              {bulkBusy ? 'Working…' : 'Select all'}
+            </button>
+            <button className="tdesc-page-btn" disabled={bulkBusy || total === 0} onClick={() => handleBulk(false)}>
+              {bulkBusy ? 'Working…' : 'Deselect all'}
+            </button>
           </div>
 
           <div className="tdesc-pagination">
@@ -244,6 +432,10 @@ export default function TableDescriptions({ onBack }) {
             </button>
           </div>
         </div>
+
+        {bulkMessage && (
+          <div className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> {bulkMessage}</div>
+        )}
 
         {error && (
           <div className="answer-error"><IconAlert width={15} height={15} /><span>{error}</span></div>

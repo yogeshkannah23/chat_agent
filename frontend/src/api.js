@@ -49,10 +49,31 @@ export async function fetchTables(sid) {
   return response.json()
 }
 
-export async function fetchTableDescriptions(sid, offset = 0, limit = 100) {
+export async function fetchTableDescriptions(sid, { offset = 0, limit = 100, enabled, search } = {}) {
   const params = new URLSearchParams({ offset, limit })
+  if (enabled !== undefined && enabled !== null) params.set('enabled', enabled)
+  if (search) params.set('search', search)
   const response = await fetch(`/api/v1/table-descriptions?${params}`, {
     headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function bulkUpdateTableEnabled(sid, { enabled, enabledFilter, search } = {}) {
+  const response = await fetch('/api/v1/table-descriptions/bulk-enabled', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({
+      enabled,
+      enabled_filter: enabledFilter === undefined ? null : enabledFilter,
+      search: search || null,
+    }),
   })
   if (!response.ok) {
     throw new Error(await parseErrorDetail(response))
@@ -104,6 +125,31 @@ export async function generateTableDescription(sid, tableName) {
   const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/generate`, {
     method: 'POST',
     headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function fetchTableRulesHistory(sid, tableName) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/rules/history`, {
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function updateTableRules(sid, tableName, rules) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/rules`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ rules }),
   })
   if (!response.ok) {
     throw new Error(await parseErrorDetail(response))

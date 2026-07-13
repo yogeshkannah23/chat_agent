@@ -11,13 +11,16 @@ from app.api.dependencies import get_current_user, get_current_admin, get_option
 from app.auth.erpnext_auth import ERPNextUser, login_to_erpnext, AuthenticationError
 from app.models.requests import (
     ChatRequest, QueryRequest, LoginRequest,
-    TableDescriptionUpdateRequest, TableEnabledUpdateRequest
+    TableDescriptionUpdateRequest, TableEnabledUpdateRequest, BulkTableEnabledRequest,
+    TableRulesUpdateRequest
 )
 from app.models.responses import (
     QueryResponse, HealthResponse, StreamEvent, LoginResponse,
     TableDescriptionItem, TableDescriptionHistoryItem, GenerateDescriptionResponse,
-    TableDescriptionListResponse
+    TableDescriptionListResponse, BulkTableEnabledResponse, TableRulesHistoryItem
 )
+from app.services import table_rule_service
+from typing import Optional
 from app.agent.graph import run_agent, stream_agent
 from app.database.connection import check_db_health
 from app.cache.redis_cache import check_redis_health
@@ -58,6 +61,8 @@ async def login(request: LoginRequest):
 async def get_table_descriptions(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
+    enabled: Optional[bool] = Query(None, description="Filter to only included (true) or excluded (false) tables"),
+    search: Optional[str] = Query(None, description="Filter to table names containing this text"),
     user: ERPNextUser = Depends(get_current_admin)
 ):
     """
@@ -68,6 +73,8 @@ async def get_table_descriptions(
     Args:
         offset: Number of tables to skip
         limit: Page size, capped at 100
+        enabled: Optional include/exclude filter
+        search: Optional table-name substring filter
         user: Authenticated admin user
 
     Returns:
@@ -75,7 +82,9 @@ async def get_table_descriptions(
     """
     try:
         all_tables = await list_tables_impl()
-        return await table_description_service.list_descriptions(all_tables, offset, limit)
+        return await table_description_service.list_descriptions(
+            all_tables, offset, limit, enabled_filter=enabled, search=search
+        )
 
     except Exception as e:
         logger.error("List table descriptions error", error=str(e))
@@ -105,6 +114,71 @@ async def get_table_description_history(
 
     except Exception as e:
         logger.error("Table description history error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.get("/api/v1/table-descriptions/{table_name}/rules/history", response_model=list[TableRulesHistoryItem])
+async def get_table_rules_history(
+    table_name: str,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Get every past version of a table's rules, newest first.
+
+    Args:
+        table_name: Name of the table
+        user: Authenticated admin user
+
+    Returns:
+        List of rules versions
+    """
+    try:
+        return table_rule_service.get_history(table_name)
+
+    except Exception as e:
+        logger.error("Table rules history error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.put("/api/v1/table-descriptions/{table_name}/rules")
+async def update_table_rules(
+    table_name: str,
+    request: TableRulesUpdateRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Set or update the rules the planner applies for a table (e.g. "always
+    filter by docstatus = 1"). Records a new version — never touches the
+    table's description or vector-search state.
+
+    Args:
+        table_name: Name of the table
+        request: New rules text
+        user: Authenticated admin user
+
+    Returns:
+        The newly saved rules
+    """
+    try:
+        all_tables = await list_tables_impl()
+        if table_name not in all_tables:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Table '{table_name}' does not exist"
+            )
+
+        return table_rule_service.set_rules(table_name, request.rules, user.username)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Update table rules error", table=table_name, error=str(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -186,6 +260,41 @@ async def update_table_enabled(
         raise
     except Exception as e:
         logger.error("Update table enabled error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.post("/api/v1/table-descriptions/bulk-enabled", response_model=BulkTableEnabledResponse)
+async def bulk_update_table_enabled(
+    request: BulkTableEnabledRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Include/exclude every table matching a filter/search from vector search
+    at once ("Select all" / "Deselect all" in the UI) — applies across every
+    matching table, not just the current page.
+
+    Args:
+        request: Target state plus the filter/search scope to apply it to
+        user: Authenticated admin user
+
+    Returns:
+        How many tables were updated
+    """
+    try:
+        all_tables = await list_tables_impl()
+        matching_tables = await table_description_service.get_matching_tables(
+            all_tables, enabled_filter=request.enabled_filter, search=request.search
+        )
+
+        updated_count = await table_description_service.set_enabled_bulk(matching_tables, request.enabled)
+
+        return BulkTableEnabledResponse(updated_count=updated_count, enabled=request.enabled)
+
+    except Exception as e:
+        logger.error("Bulk update table enabled error", error=str(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)

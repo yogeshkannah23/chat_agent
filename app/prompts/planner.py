@@ -58,13 +58,13 @@ def get_table_selector_prompt(question: str, available_tables: list = None, tabl
             dicts, e.g. from vector search — when given, each candidate is
             shown with its description so the LLM isn't picking blind
     """
-    if table_descriptions and False:
+    if table_descriptions:
         tables_str = "\n".join(
             f"- {d['table_name']}: {d.get('description') or '(no description)'}"
             for d in table_descriptions
         )
-    else:
-        tables_str = ", ".join(available_tables) if available_tables else "(table list unavailable)"
+    # else:
+    #     tables_str = ", ".join(available_tables) if available_tables else "(table list unavailable)"
 
     return TABLE_SELECTOR_USER_PROMPT.format(question=question, available_tables=tables_str)
 
@@ -92,6 +92,11 @@ Think about:
 2. Only if not: which related table (per the relationships listed) has it, and what's
    the correct join column?
 3. What filters, aggregations, or sorting are needed?
+
+If the schema information includes a "Table-specific rules" section, treat those as
+mandatory constraints from the admin for that table — apply them (e.g. as WHERE
+filters) whenever the question touches that table, even if the user didn't ask for
+them explicitly.
 
 Keep the plan concise and actionable."""
 

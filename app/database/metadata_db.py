@@ -41,6 +41,21 @@ table_vector_settings = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# Admin-authored rules for a table (e.g. "always filter by docstatus = 1"),
+# sent to the planner so it applies them when deciding filters/joins for
+# that table. Same append-only versioning as table_descriptions, kept as a
+# separate table since rules are a distinct concept from the description.
+table_rules = Table(
+    "table_rules",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("table_name", String(255), nullable=False, index=True),
+    Column("rules", Text, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("updated_by", String(255), nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 
 async def init_metadata_db() -> None:
     """Initialize the metadata Postgres connection pool and create tables."""

@@ -11,7 +11,8 @@ from app.tools.schema_explorer import (
     describe_table_impl,
     search_columns_impl,
     get_relationships_impl,
-    sample_rows_impl
+    sample_rows_impl,
+    get_columns_with_data_impl
 )
 from app.tools.join_path import find_join_path, JoinPathError
 from app.prompts.planner import (
@@ -28,9 +29,10 @@ from app.prompts.sql_generator import (
 from app.validators.sql_validator import validate_query, extract_tables_from_query
 from app.validators.cost_estimator import estimate_query_cost, QueryCostError
 from app.database.executor import execute_query
-from app.services.ai_summarizer import generate_summary, generate_error_summary
-from app.prompts.summarizer import SUMMARIZER_SYSTEM_PROMPT, get_summarizer_prompt
+from app.services.ai_summarizer import generate_error_summary, generate_basic_summary
+from app.services.data_masker import mask_rows
 from app.services.table_description_service import search_similar_tables
+from app.services import table_rule_service
 
 logger = structlog.get_logger()
 
@@ -62,13 +64,21 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
         # guessing from memorized stock ERPNext schema.
         available_tables = await list_tables_impl()
 
-        # Narrow candidates by description similarity first, when
-        # descriptions have been indexed — this scales past name-only
-        # matching as the table count grows. Falls back to the full bare
-        # name list (unchanged behavior) if nothing has been described yet
-        # or the vector search is unavailable.
-        candidates = await search_similar_tables(state["question"], limit=15)
-        candidates = [c for c in candidates if c.get("score", 0) > TABLE_CANDIDATE_SCORE_THRESHOLD]
+        # Narrow candidates by description similarity — this scales past
+        # name-only matching as the table count grows.
+        candidates = await search_similar_tables(state["question"], limit=5)
+        # candidates = [c for c in candidates if c.get("score", 0) > TABLE_CANDIDATE_SCORE_THRESHOLD]
+        
+        if not candidates:
+            # Nothing cleared the similarity bar — stop here instead of
+            # falling back to the full bare-name list, which would just have
+            # the LLM guessing blind. No point exploring schema or planning
+            # for tables we have no real signal on.
+            logger.info("No vector-search candidates above threshold, stopping", question=state["question"])
+            return {
+                "identified_tables": [],
+                "error": "No matching tables found for this question."
+            }
 
         messages = [
             {"role": "system", "content": TABLE_SELECTOR_SYSTEM_PROMPT},
@@ -77,7 +87,7 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
                 "content": get_table_selector_prompt(
                     state["question"],
                     available_tables,
-                    table_descriptions=candidates or None
+                    table_descriptions=candidates
                 )
             }
         ]
@@ -215,6 +225,15 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
                 f"using a single table."
             )
 
+        # Admin-authored rules for the selected tables (e.g. "always filter
+        # by docstatus = 1") — apply these when deciding filters/joins.
+        rules_map = table_rule_service.get_rules_map(state.get("identified_tables", []))
+        if rules_map:
+            rules_str = "\n".join(f"- `{table}`: {rules}" for table, rules in rules_map.items())
+            schema_context_str += (
+                "\n\nTable-specific rules (must apply these when relevant to the question):\n" + rules_str
+            )
+
         messages = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
             {"role": "user", "content": get_planner_prompt(state["question"], schema_context_str)}
@@ -273,8 +292,17 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
         # Explore each table
         for table in tables_to_explore[:5]:  # Limit to 5 tables per iteration
             try:
-                # Get table schema
+                # Get table schema, dropping columns that have no data at
+                # all — they're just noise for planning/SQL generation.
+                # Always keep the primary key regardless, since it's needed
+                # for joins even if this specific table doesn't display it.
                 columns = await describe_table_impl(table)
+                columns_with_data = await get_columns_with_data_impl(table)
+                columns = [
+                    col for col in columns
+                    if col["name"] in columns_with_data or col["key"] == "PRI"
+                ]
+
                 schema_info = f"\nTable: {table}\nColumns:\n"
                 for col in columns:
                     schema_info += f"  - {col['name']} ({col['type']})"
@@ -299,7 +327,15 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
                     samples = await sample_rows_impl(table, limit=3)
                     if samples:
                         import json
-                        sample_info = f"\nSample data from {table}:\n{json.dumps(samples, indent=2, default=str)}\n"
+                        # Same empty-column filter as the Columns: list above —
+                        # no point showing the LLM a column that's never populated.
+                        kept_columns = {col["name"] for col in columns}
+                        trimmed_samples = [
+                            {k: v for k, v in row.items() if k in kept_columns}
+                            for row in samples
+                        ]
+                        masked_samples = mask_rows(trimmed_samples)
+                        sample_info = f"\nSample data from {table}:\n{json.dumps(masked_samples, indent=2, default=str)}\n"
                         schema_context.append(sample_info)
 
             except Exception as e:
@@ -536,7 +572,8 @@ async def sql_executor_node(state: AgentState) -> Dict[str, Any]:
 
 async def result_interpreter_node(state: AgentState) -> Dict[str, Any]:
     """
-    Result interpreter node: Generate natural language summary of results.
+    Result interpreter node: format query results and attach a rule-based
+    summary (row count / aggregation shape) — no LLM call, just the data.
 
     Args:
         state: Current agent state
@@ -555,14 +592,12 @@ async def result_interpreter_node(state: AgentState) -> Dict[str, Any]:
         }
 
     results = state.get("query_results", [])
-    sql = state.get("sql_query", "")
-    question = state["question"]
 
     try:
-        # Generate AI summary
-        summary = await generate_summary(question, sql, results)
+        # No LLM call here — just return the data with a rule-based summary
+        # (row count / aggregation shape), not an AI-generated one.
+        summary = generate_basic_summary(state["question"], results)
 
-        # Format results
         formatted_results = {
             "total_rows": len(results),
             "has_data": len(results) > 0
@@ -570,20 +605,10 @@ async def result_interpreter_node(state: AgentState) -> Dict[str, Any]:
 
         logger.info("Results interpreted", summary_length=len(summary))
 
-        # generate_summary() short-circuits to a static string (no LLM call)
-        # when there are no results — only surface a prompt here when one
-        # was actually sent, so the UI never shows a prompt that wasn't real.
-        state_update = {
+        return {
             "summary": summary,
             "formatted_results": formatted_results
         }
-        if results:
-            state_update["summarizer_prompt"] = [
-                {"role": "system", "content": SUMMARIZER_SYSTEM_PROMPT},
-                {"role": "user", "content": get_summarizer_prompt(question, sql, results)}
-            ]
-
-        return state_update
 
     except Exception as e:
         logger.error("Result interpretation failed", error=str(e))

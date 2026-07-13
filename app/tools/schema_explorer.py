@@ -378,6 +378,57 @@ async def get_table_row_counts_impl() -> Dict[str, int]:
     return counts
 
 
+async def get_columns_with_data_impl(table_name: str) -> set:
+    """
+    Get the subset of a table's columns that have at least one non-NULL
+    value — used to drop entirely-empty columns from what's shown to the
+    LLM, since a column with no data is just noise for planning/SQL
+    generation. One COUNT(col) per column, in a single query per table.
+
+    Note: this only catches all-NULL columns, not columns that are
+    non-NULL but always an empty string — same "good enough" heuristic
+    tradeoff as get_table_row_counts_impl.
+
+    Args:
+        table_name: Name of the table
+
+    Returns:
+        Set of column names that have at least one non-NULL value
+    """
+    table_name = sanitize_table_name(table_name)
+
+    cache_key = f"table_columns_with_data:{table_name}"
+    cached = await get_schema_cache(cache_key)
+    if cached is not None:
+        return set(cached)
+
+    columns = await describe_table_impl(table_name)
+    if not columns:
+        return set()
+
+    column_names = [sanitize_column_name(c["name"]) for c in columns]
+    select_parts = ", ".join(f"COUNT(`{c}`) as `{c}`" for c in column_names)
+
+    query = f"SELECT {select_parts} FROM `{table_name}`"
+    results = await execute_query(query)
+
+    if not results:
+        return set()
+
+    row = results[0]
+    columns_with_data = {c for c in column_names if (row.get(c) or 0) > 0}
+
+    await set_schema_cache(cache_key, list(columns_with_data))
+
+    logger.info(
+        "Columns-with-data computed",
+        table=table_name,
+        total_columns=len(column_names),
+        with_data=len(columns_with_data)
+    )
+    return columns_with_data
+
+
 async def get_indexes_impl(table_name: str) -> List[Dict[str, Any]]:
     """
     Get indexes for a table.

@@ -8,6 +8,7 @@ from app.prompts.summarizer import (
     SUMMARIZER_SYSTEM_PROMPT,
     get_summarizer_prompt
 )
+from app.services.data_masker import mask_rows
 
 logger = structlog.get_logger()
 
@@ -38,8 +39,9 @@ async def generate_summary(
         if not results:
             return "No data found matching your query."
 
-        # Get prompt
-        user_prompt = get_summarizer_prompt(question, sql, results)
+        # Mask likely-sensitive values (emails, phone numbers, salaries, bank/ID
+        # numbers, etc.) before the actual row data reaches the LLM.
+        user_prompt = get_summarizer_prompt(question, sql, mask_rows(results))
 
         # Call OpenAI API
         response = await client.chat.completions.create(
@@ -108,6 +110,9 @@ async def generate_error_summary(error: str) -> str:
     """
     # Map common errors to user-friendly messages
     error_lower = error.lower()
+
+    if "no matching tables" in error_lower:
+        return "Couldn't find any tables related to this question. Try rephrasing it, or add/update table descriptions so it can be matched next time."
 
     if "timeout" in error_lower:
         return "The query took too long to execute. Please try a more specific query or add filters to reduce the data volume."
