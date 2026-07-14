@@ -11,7 +11,6 @@ from app.tools.schema_explorer import (
     describe_table_impl,
     search_columns_impl,
     get_relationships_impl,
-    sample_rows_impl,
     get_columns_with_data_impl
 )
 from app.tools.join_path import find_join_path, JoinPathError
@@ -30,8 +29,8 @@ from app.validators.sql_validator import validate_query, extract_tables_from_que
 from app.validators.cost_estimator import estimate_query_cost, QueryCostError
 from app.database.executor import execute_query
 from app.services.ai_summarizer import generate_error_summary, generate_basic_summary
-from app.services.data_masker import mask_rows
 from app.services.table_description_service import search_similar_tables
+from app.services.result_processor import round_amount_fields
 from app.services import table_rule_service
 
 logger = structlog.get_logger()
@@ -56,7 +55,8 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
     Returns:
         Updated state with identified tables
     """
-    logger.info("Table selector node executing", question=state["question"])
+    question = state["question"]
+    logger.info("Table selector node executing", question=question)
 
     try:
         # Fetch the real list of tables so selection is grounded in tables
@@ -66,15 +66,15 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
 
         # Narrow candidates by description similarity — this scales past
         # name-only matching as the table count grows.
-        candidates = await search_similar_tables(state["question"], limit=5)
+        candidates = await search_similar_tables(question, limit=5)
         # candidates = [c for c in candidates if c.get("score", 0) > TABLE_CANDIDATE_SCORE_THRESHOLD]
-        
+
         if not candidates:
             # Nothing cleared the similarity bar — stop here instead of
             # falling back to the full bare-name list, which would just have
             # the LLM guessing blind. No point exploring schema or planning
             # for tables we have no real signal on.
-            logger.info("No vector-search candidates above threshold, stopping", question=state["question"])
+            logger.info("No vector-search candidates above threshold, stopping", question=question)
             return {
                 "identified_tables": [],
                 "error": "No matching tables found for this question."
@@ -85,7 +85,7 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
             {
                 "role": "user",
                 "content": get_table_selector_prompt(
-                    state["question"],
+                    question,
                     available_tables,
                     table_descriptions=candidates
                 )
@@ -201,7 +201,8 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
     Returns:
         Updated state with plan
     """
-    logger.info("Planner node executing", question=state["question"])
+    question = state["question"]
+    logger.info("Planner node executing", question=question)
 
     try:
         schema_context_str = "\n\n".join(state.get("schema_context", []))
@@ -236,7 +237,7 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
 
         messages = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-            {"role": "user", "content": get_planner_prompt(state["question"], schema_context_str)}
+            {"role": "user", "content": get_planner_prompt(question, schema_context_str)}
         ]
 
         response = await client.chat.completions.create(
@@ -279,6 +280,7 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
     )
 
     schema_context = state.get("schema_context", [])
+    explored_tables = state.get("explored_tables", [])
 
     try:
         # Get list of relevant tables
@@ -289,8 +291,15 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
             all_tables = await list_tables_impl()
             tables_to_explore = all_tables[:20]
 
+        # Skip tables already explored in a previous iteration — otherwise
+        # the exploration loop (see should_continue_exploring) re-processes
+        # the same fixed table list every pass and duplicates each
+        # "Table: X / Columns:" block in schema_context.
+        new_tables = [t for t in tables_to_explore if t not in explored_tables]
+
         # Explore each table
-        for table in tables_to_explore[:5]:  # Limit to 5 tables per iteration
+        attempted_tables = new_tables[:5]  # Limit to 5 new tables per iteration
+        for table in attempted_tables:
             try:
                 # Get table schema, dropping columns that have no data at
                 # all — they're just noise for planning/SQL generation.
@@ -314,45 +323,39 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
 
                 schema_context.append(schema_info)
 
-                # Get relationships
+                # Get relationships, but only the ones pointing at another
+                # table actually selected for this query — a table can link
+                # to dozens of doctypes (User, Company, Currency, ...) that
+                # are just noise here since they're not in play this turn.
                 relationships = await get_relationships_impl(table)
+                relationships = [
+                    rel for rel in relationships
+                    if rel["references_table"] in tables_to_explore
+                ]
                 if relationships:
                     rel_info = f"\nRelationships for {table}:\n"
                     for rel in relationships:
                         rel_info += f"  - {rel['column']} -> {rel['references_table']}.{rel['references_column']}\n"
                     schema_context.append(rel_info)
 
-                # Get sample data (only for first iteration)
-                if state.get("exploration_iterations", 0) == 0:
-                    samples = await sample_rows_impl(table, limit=3)
-                    if samples:
-                        import json
-                        # Same empty-column filter as the Columns: list above —
-                        # no point showing the LLM a column that's never populated.
-                        kept_columns = {col["name"] for col in columns}
-                        trimmed_samples = [
-                            {k: v for k, v in row.items() if k in kept_columns}
-                            for row in samples
-                        ]
-                        masked_samples = mask_rows(trimmed_samples)
-                        sample_info = f"\nSample data from {table}:\n{json.dumps(masked_samples, indent=2, default=str)}\n"
-                        schema_context.append(sample_info)
-
             except Exception as e:
                 logger.warning(f"Failed to explore table {table}", error=str(e))
                 continue
 
         exploration_iterations = state.get("exploration_iterations", 0) + 1
+        explored_tables = explored_tables + attempted_tables
 
         logger.info(
             "Schema exploration completed",
             iteration=exploration_iterations,
-            context_items=len(schema_context)
+            context_items=len(schema_context),
+            explored_tables=explored_tables
         )
 
         return {
             "schema_context": schema_context,
-            "exploration_iterations": exploration_iterations
+            "exploration_iterations": exploration_iterations,
+            "explored_tables": explored_tables
         }
 
     except Exception as e:
@@ -549,6 +552,12 @@ async def sql_executor_node(state: AgentState) -> Dict[str, Any]:
         # Execute query
         results = await execute_query(sql)
 
+        # Safety net alongside the ROUND(expr, 2) instruction in the SQL
+        # generator prompt — guarantees amount/currency fields come back
+        # rounded to 2 decimal places even if the generated SQL didn't
+        # explicitly round them.
+        results = round_amount_fields(results)
+
         execution_time_ms = (time.time() - start_time) * 1000
 
         logger.info(
@@ -559,13 +568,22 @@ async def sql_executor_node(state: AgentState) -> Dict[str, Any]:
 
         return {
             "query_results": results,
-            "execution_time_ms": execution_time_ms
+            "execution_time_ms": execution_time_ms,
+            "sql_execution_failed": False,
+            "sql_error_feedback": None,
+            "error": None
         }
 
     except Exception as e:
+        # With cost_estimator disabled, this is now the first point a
+        # hallucinated/misplaced column or malformed identifier (e.g. a
+        # multi-word table name missing backticks) actually surfaces —
+        # feed it back for a retry instead of failing outright.
         logger.error("Query execution failed", error=str(e))
         return {
             "error": f"Query execution failed: {str(e)}",
+            "sql_error_feedback": str(e),
+            "sql_execution_failed": True,
             "query_results": []
         }
 

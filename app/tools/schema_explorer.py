@@ -178,7 +178,7 @@ async def get_relationships_impl(table_name: str) -> List[Dict[str, str]]:
     SELECT fieldname as column_name, options as options, fieldtype, 'standard' as source
     FROM `tabDocField`
     WHERE parent = :doctype
-    AND fieldtype IN ('Link', 'Dynamic Link')
+    AND fieldtype IN ('Link', 'Dynamic Link', 'Table')
     AND options IS NOT NULL AND options != ''
 
     UNION ALL
@@ -186,7 +186,7 @@ async def get_relationships_impl(table_name: str) -> List[Dict[str, str]]:
     SELECT fieldname as column_name, options as options, fieldtype, 'custom' as source
     FROM `tabCustom Field`
     WHERE dt = :doctype
-    AND fieldtype IN ('Link', 'Dynamic Link')
+    AND fieldtype IN ('Link', 'Dynamic Link','Table')
     AND options IS NOT NULL AND options != ''
 
     ORDER BY column_name

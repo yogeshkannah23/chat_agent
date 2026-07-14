@@ -1172,14 +1172,107 @@ code, pre {
   border: 1.5px solid var(--surface);
 }
 
-.tdesc-rules-panel {
+.tdesc-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  transition: border-color 0.15s;
+}
+
+.tdesc-preview:hover {
+  border-color: var(--accent);
+}
+
+.tdesc-preview:hover svg {
+  color: var(--accent);
+}
+
+.tdesc-preview-text {
+  flex: 1;
+}
+
+.tdesc-preview-empty {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.tdesc-preview svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--text-faint);
+  transition: color 0.15s;
+}
+
+/* ---------- Modal ---------- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 13, 18, 0.6);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 50;
+  animation: fadeUp 0.15s ease;
+}
+
+.modal-panel {
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  width: 100%;
+  max-width: 640px;
+  max-height: 85vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--accent-soft);
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tdesc-textarea-lg {
+  font-size: 0.92rem;
+  padding: 14px;
 }
 
 .tdesc-name {

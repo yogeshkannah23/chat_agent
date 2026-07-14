@@ -37,8 +37,9 @@ Important guidelines:
 10. Consider performance - avoid SELECT * on large tables
 11. When filtering on a person's name (e.g. employee_name, customer_name, full_name), use a case-insensitive LIKE match instead of an exact match — the user may give only a first name, only a last name, or a partial/misspelled name. For example, for "employee_name" use `WHERE employee_name LIKE '%John%'` rather than `WHERE employee_name = 'John'`. Do not apply this to structured identifier fields (e.g. `name`, codes, IDs) — only to free-text name/label columns.
 12. The current date is provided below — treat it as ground truth. If the question names a month, day, or relative period ("May", "last week", "this quarter") WITHOUT an explicit year, it means the current year — never guess or default to a different year. Prefer dynamic expressions over hardcoded date literals so the query stays correct whenever it's run, e.g. for "sales in May" use `MONTH(posting_date) = 5 AND YEAR(posting_date) = YEAR(CURDATE())` rather than `BETWEEN '2023-05-01' AND '2023-05-31'`. Only use a literal year in the query if the user explicitly stated one (e.g. "in May 2022").
-13. CRITICAL — do not confuse the `name` column with a person's actual name. In every ERPNext table, `name` is the DocType's internal primary key (flagged "PRIMARY KEY" in the schema below) — it's an opaque ID (e.g. autoname series like `HR-EMP-00023`, or a normalized/slugified value), NOT a human-readable name field, even though the English word overlaps. When the question refers to a person by name (e.g. "tasks for yogeshkannah", "evaluations for John"), you must filter on that table's dedicated display-name column instead — e.g. `employee_name` on Employee, `customer_name` on Customer, `full_name`/`first_name` on User — using LIKE per guideline 11. Only filter on `name` directly when the user's input is clearly already an ID/code (e.g. "HR-EMP-00023"), not when it looks like a person's name.
+13. CRITICAL — do not confuse the `name` column with a person's actual name. In every ERPNext table, `name` is the DocType's internal primary key (flagged "PRIMARY KEY" in the schema below) — it's an opaque ID (e.g. autoname series like `HR-EMP-00023`, or a normalized/slugified value), NOT a human-readable name field, even though the English word overlaps. When the question refers to a person by name (e.g. "tasks for John", "evaluations for John"), you must filter on that table's dedicated display-name column instead — e.g. `employee_name` on Employee, `customer_name` on Customer, `full_name`/`first_name` on User — using LIKE per guideline 11. Only filter on `name` directly when the user's input is clearly already an ID/code (e.g. "HR-EMP-00023"), not when it looks like a person's name.
 14. Join order matters for performance when one side is filtered by an unindexed LIKE column (e.g. a name field per guideline 11). MariaDB cannot use an index to seek a `LIKE '%...%'` predicate, and its optimizer will sometimes still pick the larger/child table as the driving table — scanning it in full — instead of first narrowing down the smaller table with the filter. When joining a name-filtered table (e.g. Employee) to a larger detail/child/transaction table (e.g. Leave Application, Sales Invoice, Task), put the filtered table FIRST in the FROM clause and use `STRAIGHT_JOIN` instead of `JOIN` to force MariaDB to filter it before joining outward — this keeps the driving table small instead of scanning the whole child table. Only do this when one side is filtered by an unindexed free-text LIKE column; a plain `JOIN` is fine otherwise.
+15. Always round monetary/amount values to 2 decimal places in the output — wrap any column or computed expression representing money (e.g. `grand_total`, `amount`, `price`, `total`, `balance`, `tax`, `rate`, or a `SUM(...)`/`AVG(...)` over such a column) in `ROUND(expr, 2)`. This applies whether the value is selected directly or computed (sums, averages, differences, percentages).
 
 ERPNext-specific notes:
 - Most tables have `name` as the primary key — this is an internal ID, not a display name (see guideline 13)
@@ -132,21 +133,21 @@ AND `docstatus` = 1;
 -- YEAR(CURDATE()) instead of guessing/hardcoding a specific year.
 
 Example 7:
-Question: Show tasks assigned to yogeshkannah
+Question: Show tasks assigned to John
 SQL: SELECT t.`name`, t.`subject`, t.`status`, t.`project`
 FROM `tabTask` t
 JOIN `tabEmployee` e ON t.`employee` = e.`name`
-WHERE e.`employee_name` LIKE '%yogeshkannah%';
--- "yogeshkannah" is a person's name, not an Employee ID — filter on
+WHERE e.`employee_name` LIKE '%John%';
+-- "John" is a person's name, not an Employee ID — filter on
 -- `employee_name` (the display-name column), never on `e`.`name` (the
 -- primary key), even though `e`.`name` matches the word "name" literally.
 
 Example 8:
-Question: Show leave applications for yogeshkannah that aren't approved
+Question: Show leave applications for John that aren't approved
 SQL: SELECT la.*
 FROM `tabEmployee` e
 STRAIGHT_JOIN `tabLeave Application` la ON la.`employee` = e.`name`
-WHERE e.`employee_name` LIKE '%yogeshkannah%'
+WHERE e.`employee_name` LIKE '%John%'
 AND la.`status` != 'Approved';
 -- `employee_name` has no index, so put the filtered table (Employee) FIRST
 -- and use STRAIGHT_JOIN — this forces MariaDB to narrow Employee down to

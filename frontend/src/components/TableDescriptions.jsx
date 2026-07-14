@@ -10,9 +10,16 @@ import {
   generateTableDescription,
   bulkUpdateTableEnabled,
 } from '../api'
-import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle, IconRule } from './Icons'
+import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle, IconRule, IconEdit } from './Icons'
+import Modal from './Modal'
+
+function truncatePreview(str, n) {
+  if (!str) return ''
+  return str.length > n ? str.slice(0, n) + '…' : str
+}
 
 function TableCard({ sid, item, onSaved, onToggled }) {
+  const [descModalOpen, setDescModalOpen] = useState(false)
   const [description, setDescription] = useState(item.description || '')
   const [saving, setSaving] = useState(false)
   const [generating, setGenerating] = useState(false)
@@ -23,7 +30,7 @@ function TableCard({ sid, item, onSaved, onToggled }) {
   const [history, setHistory] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(false)
 
-  const [rulesOpen, setRulesOpen] = useState(false)
+  const [rulesModalOpen, setRulesModalOpen] = useState(false)
   const [rules, setRules] = useState(item.rules || '')
   const [savingRules, setSavingRules] = useState(false)
   const [rulesSavedAt, setRulesSavedAt] = useState(null)
@@ -33,6 +40,18 @@ function TableCard({ sid, item, onSaved, onToggled }) {
   const rulesDirty = rules !== (item.rules || '')
 
   const dirty = description !== (item.description || '')
+
+  function openDescModal() {
+    setDescription(item.description || '')
+    setError(null)
+    setDescModalOpen(true)
+  }
+
+  function openRulesModal() {
+    setRules(item.rules || '')
+    setError(null)
+    setRulesModalOpen(true)
+  }
 
   async function handleSave() {
     if (!description.trim() || saving) return
@@ -131,8 +150,8 @@ function TableCard({ sid, item, onSaved, onToggled }) {
         <code className="tdesc-name">{item.table_name}</code>
         <div className="tdesc-card-head-actions">
           <button
-            className={`tdesc-rules-toggle ${rulesOpen ? 'tdesc-rules-toggle-open' : ''}`}
-            onClick={() => setRulesOpen((v) => !v)}
+            className="tdesc-rules-toggle"
+            onClick={openRulesModal}
             title="Rules for the planner to apply to this table"
           >
             <IconRule width={14} height={14} />
@@ -145,15 +164,83 @@ function TableCard({ sid, item, onSaved, onToggled }) {
         </div>
       </div>
 
-      {rulesOpen && (
-        <div className="tdesc-rules-panel">
+      {item.row_count === 0 && (
+        <span className="tdesc-empty-tag">Empty table (0 rows){!item.enabled ? ' — excluded by default' : ''}</span>
+      )}
+
+      <button className="tdesc-preview" onClick={openDescModal}>
+        <span className={`tdesc-preview-text ${!item.description ? 'tdesc-preview-empty' : ''}`}>
+          {item.description ? truncatePreview(item.description, 160) : 'No description yet — click to add one.'}
+        </span>
+        <IconEdit width={13} height={13} />
+      </button>
+
+      {descModalOpen && (
+        <Modal title={item.table_name} onClose={() => setDescModalOpen(false)}>
           <textarea
-            className="tdesc-textarea"
-            rows={2}
+            className="tdesc-textarea tdesc-textarea-lg"
+            rows={8}
+            autoFocus
+            placeholder="Describe what this table contains, e.g. Customer master data - name, contact details, credit limit."
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+
+          <div className="tdesc-actions">
+            <button
+              className="btn-primary tdesc-save"
+              disabled={!dirty || !description.trim() || saving}
+              onClick={handleSave}
+            >
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+            <button className="tdesc-generate" disabled={generating} onClick={handleGenerate} title="Draft from the 5 most recent rows">
+              <IconSparkle width={13} height={13} />
+              {generating ? 'Generating…' : 'Auto-generate'}
+            </button>
+            {item.version && (
+              <button className="tdesc-history-toggle" onClick={toggleHistory} title="View history">
+                v{item.version}
+                <IconChevron width={12} height={12} className={historyOpen ? 'tl-toggle-open' : ''} />
+              </button>
+            )}
+          </div>
+
+          {!dirty && savedAt && (
+            <span className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> Saved</span>
+          )}
+          {error && (
+            <span className="tdesc-status tdesc-status-error"><IconAlert width={13} height={13} /> {error}</span>
+          )}
+
+          {historyOpen && (
+            <div className="tdesc-history">
+              {historyLoading && <div className="tdesc-history-empty">Loading…</div>}
+              {history && history.length === 0 && <div className="tdesc-history-empty">No history yet.</div>}
+              {history && history.map((h) => (
+                <div className="tdesc-history-item" key={h.version}>
+                  <div className="tdesc-history-meta">
+                    v{h.version} · {h.updated_by || 'unknown'} · {new Date(h.updated_at).toLocaleString()}
+                  </div>
+                  <div className="tdesc-history-text">{h.description}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {rulesModalOpen && (
+        <Modal title={`Rules — ${item.table_name}`} onClose={() => setRulesModalOpen(false)}>
+          <textarea
+            className="tdesc-textarea tdesc-textarea-lg"
+            rows={8}
+            autoFocus
             placeholder='Rules the planner must apply for this table, e.g. "Always filter by docstatus = 1 (exclude drafts/cancelled)."'
             value={rules}
             onChange={(e) => setRules(e.target.value)}
           />
+
           <div className="tdesc-actions">
             <button
               className="btn-primary tdesc-save"
@@ -168,10 +255,14 @@ function TableCard({ sid, item, onSaved, onToggled }) {
                 <IconChevron width={12} height={12} className={rulesHistoryOpen ? 'tl-toggle-open' : ''} />
               </button>
             )}
-            {!rulesDirty && rulesSavedAt && (
-              <span className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> Saved</span>
-            )}
           </div>
+
+          {!rulesDirty && rulesSavedAt && (
+            <span className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> Saved</span>
+          )}
+          {error && (
+            <span className="tdesc-status tdesc-status-error"><IconAlert width={13} height={13} /> {error}</span>
+          )}
 
           {rulesHistoryOpen && (
             <div className="tdesc-history">
@@ -187,61 +278,7 @@ function TableCard({ sid, item, onSaved, onToggled }) {
               ))}
             </div>
           )}
-        </div>
-      )}
-
-      {item.row_count === 0 && (
-        <span className="tdesc-empty-tag">Empty table (0 rows){!item.enabled ? ' — excluded by default' : ''}</span>
-      )}
-
-      <textarea
-        className="tdesc-textarea"
-        rows={3}
-        placeholder="Describe what this table contains, e.g. Customer master data - name, contact details, credit limit."
-        value={description}
-        onChange={(e) => setDescription(e.target.value)}
-      />
-
-      <div className="tdesc-actions">
-        <button
-          className="btn-primary tdesc-save"
-          disabled={!dirty || !description.trim() || saving}
-          onClick={handleSave}
-        >
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-        <button className="tdesc-generate" disabled={generating} onClick={handleGenerate} title="Draft from the 5 most recent rows">
-          <IconSparkle width={13} height={13} />
-          {generating ? 'Generating…' : 'Auto-generate'}
-        </button>
-        {item.version && (
-          <button className="tdesc-history-toggle" onClick={toggleHistory} title="View history">
-            v{item.version}
-            <IconChevron width={12} height={12} className={historyOpen ? 'tl-toggle-open' : ''} />
-          </button>
-        )}
-      </div>
-
-      {!dirty && savedAt && (
-        <span className="tdesc-status tdesc-status-ok"><IconCheck width={13} height={13} /> Saved</span>
-      )}
-      {error && (
-        <span className="tdesc-status tdesc-status-error"><IconAlert width={13} height={13} /> {error}</span>
-      )}
-
-      {historyOpen && (
-        <div className="tdesc-history">
-          {historyLoading && <div className="tdesc-history-empty">Loading…</div>}
-          {history && history.length === 0 && <div className="tdesc-history-empty">No history yet.</div>}
-          {history && history.map((h) => (
-            <div className="tdesc-history-item" key={h.version}>
-              <div className="tdesc-history-meta">
-                v{h.version} · {h.updated_by || 'unknown'} · {new Date(h.updated_at).toLocaleString()}
-              </div>
-              <div className="tdesc-history-text">{h.description}</div>
-            </div>
-          ))}
-        </div>
+        </Modal>
       )}
     </div>
   )

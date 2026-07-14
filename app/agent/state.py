@@ -25,6 +25,7 @@ class AgentState(TypedDict):
     # Schema exploration phase
     schema_context: List[str]
     exploration_iterations: int
+    explored_tables: List[str]
 
     # SQL generation phase
     sql_query: str
@@ -40,6 +41,7 @@ class AgentState(TypedDict):
     # Execution phase
     query_results: List[Dict[str, Any]]
     execution_time_ms: Optional[float]
+    sql_execution_failed: bool
 
     # Result interpretation phase
     summary: str

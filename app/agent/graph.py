@@ -54,6 +54,15 @@ def should_continue_exploring(state: AgentState) -> Literal["continue", "generat
     exploration_iterations = state.get("exploration_iterations", 0)
     schema_context = state.get("schema_context", [])
     max_iterations = state.get("max_iterations", 3)
+    identified_tables = state.get("identified_tables", [])
+    explored_tables = state.get("explored_tables", [])
+
+    # Stop once every selected table has actually been explored — looping
+    # again would just re-process the same fixed table list and duplicate
+    # each "Table: X / Columns:" block in schema_context.
+    if identified_tables and all(t in explored_tables for t in identified_tables):
+        logger.info("All selected tables explored, proceeding to SQL generation")
+        return "generate_sql"
 
     # Continue if we haven't explored enough and haven't hit max iterations
     if exploration_iterations < max_iterations and len(schema_context) < 10:
@@ -99,6 +108,29 @@ def check_cost_validation(state: AgentState) -> Literal["valid", "retry", "faile
         return "valid"
 
     logger.warning("Cost validation failed", error=state.get("sql_error_feedback"))
+    if state.get("sql_generation_attempts", 0) < MAX_SQL_ATTEMPTS:
+        return "retry"
+    return "failed"
+
+
+def check_execution(state: AgentState) -> Literal["success", "retry", "failed"]:
+    """
+    Check if SQL execution actually succeeded, and if not, whether a retry
+    is worthwhile. With cost_estimator disabled, this is the first point a
+    hallucinated/misplaced column or malformed identifier surfaces, so this
+    retry path replaces the one that used to run through cost_estimator.
+
+    Args:
+        state: Current agent state
+
+    Returns:
+        "success" if execution succeeded, "retry" to regenerate with error
+        feedback, "failed" if retries are exhausted
+    """
+    if not state.get("sql_execution_failed", False):
+        return "success"
+
+    logger.warning("SQL execution failed", error=state.get("sql_error_feedback"))
     if state.get("sql_generation_attempts", 0) < MAX_SQL_ATTEMPTS:
         return "retry"
     return "failed"
@@ -178,7 +210,20 @@ def create_agent_graph() -> StateGraph:
         }
     )
 
-    workflow.add_edge("sql_executor", "result_interpreter")
+    # Conditional edge for execution — on failure (e.g. a hallucinated
+    # column, or a malformed identifier like an unquoted multi-word table
+    # name), retry SQL generation with the error fed back, same policy as
+    # validation/cost above.
+    workflow.add_conditional_edges(
+        "sql_executor",
+        check_execution,
+        {
+            "success": "result_interpreter",
+            "retry": "sql_generator",
+            "failed": "result_interpreter"
+        }
+    )
+
     workflow.add_edge("result_interpreter", END)
 
     # Compile graph
@@ -215,6 +260,7 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
         "join_path_error": None,
         "schema_context": [],
         "exploration_iterations": 0,
+        "explored_tables": [],
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,
@@ -224,6 +270,7 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
         "cost_validated": False,
         "query_results": [],
         "execution_time_ms": None,
+        "sql_execution_failed": False,
         "summary": "",
         "formatted_results": {},
         "error": None,
@@ -274,6 +321,7 @@ async def stream_agent(question: str, max_iterations: int = 2):
         "join_path_error": None,
         "schema_context": [],
         "exploration_iterations": 0,
+        "explored_tables": [],
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,
@@ -283,6 +331,7 @@ async def stream_agent(question: str, max_iterations: int = 2):
         "cost_validated": False,
         "query_results": [],
         "execution_time_ms": None,
+        "sql_execution_failed": False,
         "summary": "",
         "formatted_results": {},
         "error": None,
