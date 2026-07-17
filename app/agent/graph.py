@@ -23,6 +23,24 @@ logger = structlog.get_logger()
 MAX_SQL_ATTEMPTS = 3
 
 
+def check_table_selection(state: AgentState) -> Literal["found", "no_tables"]:
+    """
+    Decide whether the table selector actually found candidate tables to
+    explore, or should stop the flow immediately (e.g. vector search found
+    nothing above the similarity threshold).
+
+    Args:
+        state: Current agent state
+
+    Returns:
+        "found" to proceed to schema exploration, "no_tables" to stop
+    """
+    if state.get("error"):
+        logger.info("Table selector stopped the flow early", error=state["error"])
+        return "no_tables"
+    return "found"
+
+
 def should_continue_exploring(state: AgentState) -> Literal["continue", "generate_sql"]:
     """
     Decide whether to continue schema exploration or proceed to SQL generation.
@@ -36,6 +54,15 @@ def should_continue_exploring(state: AgentState) -> Literal["continue", "generat
     exploration_iterations = state.get("exploration_iterations", 0)
     schema_context = state.get("schema_context", [])
     max_iterations = state.get("max_iterations", 3)
+    identified_tables = state.get("identified_tables", [])
+    explored_tables = state.get("explored_tables", [])
+
+    # Stop once every selected table has actually been explored — looping
+    # again would just re-process the same fixed table list and duplicate
+    # each "Table: X / Columns:" block in schema_context.
+    if identified_tables and all(t in explored_tables for t in identified_tables):
+        logger.info("All selected tables explored, proceeding to SQL generation")
+        return "generate_sql"
 
     # Continue if we haven't explored enough and haven't hit max iterations
     if exploration_iterations < max_iterations and len(schema_context) < 10:
@@ -86,6 +113,29 @@ def check_cost_validation(state: AgentState) -> Literal["valid", "retry", "faile
     return "failed"
 
 
+def check_execution(state: AgentState) -> Literal["success", "retry", "failed"]:
+    """
+    Check if SQL execution actually succeeded, and if not, whether a retry
+    is worthwhile. With cost_estimator disabled, this is the first point a
+    hallucinated/misplaced column or malformed identifier surfaces, so this
+    retry path replaces the one that used to run through cost_estimator.
+
+    Args:
+        state: Current agent state
+
+    Returns:
+        "success" if execution succeeded, "retry" to regenerate with error
+        feedback, "failed" if retries are exhausted
+    """
+    if not state.get("sql_execution_failed", False):
+        return "success"
+
+    logger.warning("SQL execution failed", error=state.get("sql_error_feedback"))
+    if state.get("sql_generation_attempts", 0) < MAX_SQL_ATTEMPTS:
+        return "retry"
+    return "failed"
+
+
 def create_agent_graph() -> StateGraph:
     """
     Create the LangGraph workflow for the ReAct agent.
@@ -103,7 +153,6 @@ def create_agent_graph() -> StateGraph:
     workflow.add_node("planner", planner_node)
     workflow.add_node("sql_generator", sql_generator_node)
     workflow.add_node("sql_validator", sql_validator_node)
-    workflow.add_node("cost_estimator", cost_estimator_node)
     workflow.add_node("sql_executor", sql_executor_node)
     workflow.add_node("result_interpreter", result_interpreter_node)
 
@@ -111,7 +160,18 @@ def create_agent_graph() -> StateGraph:
     workflow.set_entry_point("table_selector")
 
     # Add edges
-    workflow.add_edge("table_selector", "tool_executor")
+
+    # Conditional edge: stop immediately if the table selector found nothing
+    # to work with (e.g. no vector-search candidates cleared the threshold),
+    # instead of exploring schema/planning for tables we have no signal on.
+    workflow.add_conditional_edges(
+        "table_selector",
+        check_table_selection,
+        {
+            "found": "tool_executor",
+            "no_tables": "result_interpreter"
+        }
+    )
 
     # Conditional edge for exploration loop
     workflow.add_conditional_edges(
@@ -135,23 +195,14 @@ def create_agent_graph() -> StateGraph:
     workflow.add_edge("sql_generator", "sql_validator")
 
     # Conditional edge for validation — on failure, retry SQL generation
-    # with the error fed back (up to MAX_SQL_ATTEMPTS) before giving up
+    # with the error fed back (up to MAX_SQL_ATTEMPTS) before giving up.
+    # Cost estimation is temporarily disabled — "valid" goes straight to
+    # sql_executor instead of cost_estimator. To re-enable, point "valid"
+    # back at "cost_estimator" and restore its conditional edges (see git
+    # history for the exact block).
     workflow.add_conditional_edges(
         "sql_validator",
         check_validation,
-        {
-            "valid": "cost_estimator",
-            "retry": "sql_generator",
-            "failed": "result_interpreter"
-        }
-    )
-
-    # Conditional edge for cost validation — same retry policy. This is also
-    # where a hallucinated/misplaced column reference surfaces (via EXPLAIN),
-    # so a retry here lets the model self-correct instead of failing outright.
-    workflow.add_conditional_edges(
-        "cost_estimator",
-        check_cost_validation,
         {
             "valid": "sql_executor",
             "retry": "sql_generator",
@@ -159,7 +210,20 @@ def create_agent_graph() -> StateGraph:
         }
     )
 
-    workflow.add_edge("sql_executor", "result_interpreter")
+    # Conditional edge for execution — on failure (e.g. a hallucinated
+    # column, or a malformed identifier like an unquoted multi-word table
+    # name), retry SQL generation with the error fed back, same policy as
+    # validation/cost above.
+    workflow.add_conditional_edges(
+        "sql_executor",
+        check_execution,
+        {
+            "success": "result_interpreter",
+            "retry": "sql_generator",
+            "failed": "result_interpreter"
+        }
+    )
+
     workflow.add_edge("result_interpreter", END)
 
     # Compile graph
@@ -196,6 +260,7 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
         "join_path_error": None,
         "schema_context": [],
         "exploration_iterations": 0,
+        "explored_tables": [],
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,
@@ -205,6 +270,7 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
         "cost_validated": False,
         "query_results": [],
         "execution_time_ms": None,
+        "sql_execution_failed": False,
         "summary": "",
         "formatted_results": {},
         "error": None,
@@ -255,6 +321,7 @@ async def stream_agent(question: str, max_iterations: int = 2):
         "join_path_error": None,
         "schema_context": [],
         "exploration_iterations": 0,
+        "explored_tables": [],
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,
@@ -264,6 +331,7 @@ async def stream_agent(question: str, max_iterations: int = 2):
         "cost_validated": False,
         "query_results": [],
         "execution_time_ms": None,
+        "sql_execution_failed": False,
         "summary": "",
         "formatted_results": {},
         "error": None,

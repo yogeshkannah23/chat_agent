@@ -10,13 +10,15 @@ but never touches its description history in SQLite.
 """
 from typing import List, Dict, Any, Optional
 from openai import AsyncOpenAI
+import asyncio
 import structlog
 
 from app.config import settings
-from app.repositories import table_description_repo
+from app.repositories import table_description_repo, table_rule_repo, query_example_repo
 from app.services.embeddings import embed_text
 from app.tools.schema_explorer import describe_table_impl, recent_sample_rows_impl, get_table_row_counts_impl
 from app.prompts.table_description import TABLE_DESCRIPTION_SYSTEM_PROMPT, get_table_description_prompt
+from app.services.data_masker import mask_rows
 from app.vectorstore.qdrant_client import (
     ensure_collection,
     collection_point_count,
@@ -103,17 +105,53 @@ async def set_enabled(table_name: str, enabled: bool) -> None:
 MAX_PAGE_SIZE = 100
 
 
-async def list_descriptions(all_tables: List[str], offset: int = 0, limit: int = MAX_PAGE_SIZE) -> Dict[str, Any]:
-    """Paginated merge of the real table list with whatever descriptions
-    currently exist. Tables are sorted alphabetically so paging is stable."""
-    limit = min(limit, MAX_PAGE_SIZE)
-    sorted_tables = sorted(all_tables)
-    total = len(sorted_tables)
-    page_tables = sorted_tables[offset:offset + limit]
-
-    current = {d["table_name"]: d for d in table_description_repo.list_current_descriptions()}
+async def get_matching_tables(
+    all_tables: List[str],
+    enabled_filter: Optional[bool] = None,
+    search: Optional[str] = None
+) -> List[str]:
+    """Resolve which real tables match the current filter/search — shared by
+    list_descriptions (for pagination) and the bulk enable/disable action
+    (so "select all" acts on exactly what's currently being viewed)."""
     enabled_map = table_description_repo.get_enabled_map()
     row_counts = await get_table_row_counts_impl()
+
+    matching = sorted(all_tables)
+    if search:
+        needle = search.lower()
+        matching = [t for t in matching if needle in t.lower()]
+    if enabled_filter is not None:
+        matching = [t for t in matching if _effective_enabled(t, enabled_map, row_counts) == enabled_filter]
+
+    return matching
+
+
+async def list_descriptions(
+    all_tables: List[str],
+    offset: int = 0,
+    limit: int = MAX_PAGE_SIZE,
+    enabled_filter: Optional[bool] = None,
+    search: Optional[str] = None
+) -> Dict[str, Any]:
+    """Paginated merge of the real table list with whatever descriptions
+    currently exist. Tables are sorted alphabetically so paging is stable.
+    enabled_filter/search narrow which tables are paginated over; the
+    enabled/disabled dashboard counts always reflect ALL tables regardless
+    of the active filter, so the tiles stay a stable reference point."""
+    limit = min(limit, MAX_PAGE_SIZE)
+
+    matching_tables = await get_matching_tables(all_tables, enabled_filter, search)
+    total = len(matching_tables)
+    page_tables = matching_tables[offset:offset + limit]
+
+    current = {d["table_name"]: d for d in table_description_repo.list_current_descriptions()}
+    current_rules = {r["table_name"]: r for r in table_rule_repo.list_current_rules()}
+    enabled_map = table_description_repo.get_enabled_map()
+    row_counts = await get_table_row_counts_impl()
+
+    example_counts: Dict[str, int] = {}
+    for ex in query_example_repo.list_examples():
+        example_counts[ex["table_name"]] = example_counts.get(ex["table_name"], 0) + 1
 
     items = [
         {
@@ -124,11 +162,44 @@ async def list_descriptions(all_tables: List[str], offset: int = 0, limit: int =
             "updated_at": current.get(table, {}).get("updated_at"),
             "enabled": _effective_enabled(table, enabled_map, row_counts),
             "row_count": row_counts.get(table, 0),
+            "rules": current_rules.get(table, {}).get("rules"),
+            "rules_version": current_rules.get(table, {}).get("version"),
+            "example_count": example_counts.get(table, 0),
         }
         for table in page_tables
     ]
 
-    return {"items": items, "total": total, "offset": offset, "limit": limit}
+    # Toggle-state dashboard: counted across ALL tables, unaffected by the
+    # active filter/search — how many are actually included vs excluded.
+    enabled_count = sum(1 for t in all_tables if _effective_enabled(t, enabled_map, row_counts))
+    disabled_count = len(all_tables) - enabled_count
+
+    return {
+        "items": items,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "enabled_count": enabled_count,
+        "disabled_count": disabled_count,
+    }
+
+
+async def set_enabled_bulk(table_names: List[str], enabled: bool, concurrency: int = 8) -> int:
+    """Enable/disable many tables at once (bounded concurrency — enabling
+    re-embeds each table that has a description, so this can mean one
+    OpenAI call per table; disabling is just a Qdrant delete per table).
+
+    Returns the number of tables updated.
+    """
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _set_one(table_name: str) -> None:
+        async with semaphore:
+            await set_enabled(table_name, enabled)
+
+    await asyncio.gather(*(_set_one(t) for t in table_names))
+    logger.info("Bulk enabled-state update complete", count=len(table_names), enabled=enabled)
+    return len(table_names)
 
 
 def get_history(table_name: str) -> List[Dict[str, Any]]:
@@ -139,7 +210,7 @@ async def generate_description(table_name: str) -> str:
     """Auto-draft a description from the table's columns and its 5 most
     recent rows. Returned for review — does not save anything."""
     columns = await describe_table_impl(table_name)
-    sample_rows = await recent_sample_rows_impl(table_name, limit=5)
+    sample_rows = mask_rows(await recent_sample_rows_impl(table_name, limit=5))
 
     response = await client.chat.completions.create(
         model=settings.openai_model,

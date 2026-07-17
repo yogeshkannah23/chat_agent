@@ -66,6 +66,18 @@ class TableDescriptionItem(BaseModel):
     updated_at: Optional[datetime] = None
     enabled: bool = True
     row_count: int = 0
+    rules: Optional[str] = Field(None, description="Rules the planner applies for this table, if any have been set")
+    rules_version: Optional[int] = None
+    example_count: int = Field(0, description="Number of sample question/SQL few-shot examples saved for this table")
+
+
+class TableRulesHistoryItem(BaseModel):
+    """A single past version of a table's rules."""
+    table_name: str
+    rules: str
+    version: int
+    updated_by: Optional[str] = None
+    updated_at: datetime
 
 
 class TableDescriptionListResponse(BaseModel):
@@ -74,12 +86,31 @@ class TableDescriptionListResponse(BaseModel):
     total: int = Field(..., description="Total number of tables (across all pages)")
     offset: int
     limit: int
+    enabled_count: int = Field(..., description="Tables currently included in vector search (across all pages)")
+    disabled_count: int = Field(..., description="Tables currently excluded from vector search (across all pages)")
 
 
 class GenerateDescriptionResponse(BaseModel):
     """Auto-drafted description text — not yet saved."""
     table_name: str
     description: str
+
+
+class BulkTableEnabledResponse(BaseModel):
+    """Result of a bulk include/exclude action."""
+    updated_count: int = Field(..., description="Number of tables updated")
+    enabled: bool = Field(..., description="State that was applied to all of them")
+
+
+class QueryExampleItem(BaseModel):
+    """A sample question/SQL few-shot example for a table."""
+    id: int
+    table_name: str
+    question: str
+    sql: str
+    enabled: bool
+    updated_by: Optional[str] = None
+    updated_at: datetime
 
 
 class TableDescriptionHistoryItem(BaseModel):

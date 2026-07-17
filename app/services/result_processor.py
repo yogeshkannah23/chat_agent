@@ -1,8 +1,53 @@
 """Result processing and formatting service."""
 from typing import List, Dict, Any, Optional
+import decimal
 import structlog
 
 logger = structlog.get_logger()
+
+# Column names containing any of these (case-insensitive) are treated as
+# monetary/amount/derived-comparison fields and rounded to 2 decimal places
+# before being returned. This is a safety net alongside the ROUND(expr, 2)
+# instruction in the SQL generator prompt — the LLM doesn't always apply it
+# (e.g. a raw column selected without an explicit ROUND()), so this
+# guarantees it regardless of what SQL was actually generated.
+AMOUNT_COLUMN_KEYWORDS = [
+    "amount", "total", "price", "cost", "value", "balance", "tax",
+    "revenue", "paid", "due", "rate", "charge", "fee", "grand_total",
+    "outstanding", "credit", "debit", "salary", "wage", "sum",
+    "difference", "diff", "variance", "percent", "pct", "change", "ratio",
+]
+
+
+def _is_amount_column(column_name: str) -> bool:
+    name = column_name.lower()
+    return any(keyword in name for keyword in AMOUNT_COLUMN_KEYWORDS)
+
+
+def round_amount_fields(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Round numeric values in amount-like columns to 2 decimal places.
+    Leaves non-numeric values (None, strings, bools) and non-amount columns
+    untouched.
+
+    MariaDB DECIMAL columns come back as Python `decimal.Decimal` via
+    pymysql, not `float` — that type must be checked for explicitly, since
+    `isinstance(value, float)` is False for a Decimal and silently skips it.
+    """
+    if not results:
+        return results
+
+    rounded_results = []
+    for row in results:
+        rounded_row = {}
+        for column, value in row.items():
+            is_numeric = isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool)
+            if is_numeric and _is_amount_column(column):
+                rounded_row[column] = round(float(value), 2)
+            else:
+                rounded_row[column] = value
+        rounded_results.append(rounded_row)
+
+    return rounded_results
 
 
 class ProcessedResult:

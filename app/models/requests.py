@@ -36,3 +36,35 @@ class TableDescriptionUpdateRequest(BaseModel):
 class TableEnabledUpdateRequest(BaseModel):
     """Request to include/exclude a table from vector search."""
     enabled: bool = Field(..., description="Whether the table should be searchable via vector similarity")
+
+
+class TableRulesUpdateRequest(BaseModel):
+    """Request to set/update a table's rules for the planner to apply."""
+    rules: str = Field(..., min_length=1, max_length=4000, description="Rules the planner should apply for this table, e.g. \"always filter by docstatus = 1\"")
+
+
+class BulkTableEnabledRequest(BaseModel):
+    """Request to include/exclude every table matching a filter/search from vector search at once."""
+    enabled: bool = Field(..., description="Target state to apply to every matching table")
+    enabled_filter: Optional[bool] = Field(
+        default=None,
+        description="Only act on tables currently in this vector-search state (omit for no filter)"
+    )
+    search: Optional[str] = Field(default=None, description="Only act on table names containing this text (case-insensitive)")
+
+
+class QueryExampleCreateRequest(BaseModel):
+    """Request to add a sample question/SQL few-shot example for a table."""
+    question: str = Field(..., min_length=1, max_length=1000, description="Sample natural-language question")
+    sql: str = Field(..., min_length=1, max_length=4000, description="The SQL query that correctly answers it")
+
+
+class QueryExampleUpdateRequest(BaseModel):
+    """Request to edit an existing sample question/SQL example."""
+    question: str = Field(..., min_length=1, max_length=1000)
+    sql: str = Field(..., min_length=1, max_length=4000)
+
+
+class QueryExampleEnabledRequest(BaseModel):
+    """Request to include/exclude a sample example from few-shot retrieval."""
+    enabled: bool = Field(..., description="Whether this example should be retrievable as a few-shot example")
