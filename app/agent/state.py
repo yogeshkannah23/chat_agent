@@ -18,14 +18,28 @@ class AgentState(TypedDict):
     # calls it — surfaced to the UI so the actual prompt is inspectable,
     # not just the result.
     table_selector_prompt: List[Dict[str, str]]
+    field_selector_prompt: List[Dict[str, str]]
+    join_explorer_prompt: List[Dict[str, str]]
     planner_prompt: List[Dict[str, str]]
     sql_generator_prompt: List[Dict[str, str]]
     summarizer_prompt: List[Dict[str, str]]
+
+    # Columns judged relevant to the question, per table (table -> column
+    # names) — narrows schema exploration below before it formats/queries
+    # every column of a 100+-column doctype. Advisory only: tool_executor_
+    # node always keeps primary keys and Link-relationship columns
+    # regardless of this selection.
+    selected_fields: Dict[str, List[str]]
 
     # Schema exploration phase
     schema_context: List[str]
     exploration_iterations: int
     explored_tables: List[str]
+
+    # schema_context joined with the resolved join path and admin table
+    # rules — built once by planner_node and reused by sql_generator_node
+    # so both see identical structural guidance.
+    resolved_schema_context: str
 
     # SQL generation phase
     sql_query: str

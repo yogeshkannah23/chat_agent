@@ -601,8 +601,9 @@ async def chat_stream(
     # are worth surfacing live to the frontend (beyond the generic message).
     NODE_INFO = {
         "table_selector": ("selecting_tables", "Selecting relevant tables..."),
+        "field_selector": ("selecting_fields", "Selecting relevant fields..."),
         "tool_executor": ("exploring", "Exploring database schema..."),
-        "join_path": ("resolving_joins", "Resolving join paths..."),
+        "join_path": ("resolving_joins", "Finding table joins from past examples..."),
         "planner": ("planning", "Creating execution plan..."),
         "sql_generator": ("generating", "Generating SQL query..."),
         "sql_validator": ("validating", "Validating query safety..."),
@@ -618,12 +619,18 @@ async def chat_stream(
                 "identified_tables": state_update.get("identified_tables", []),
                 "prompt": state_update.get("table_selector_prompt"),
             }
+        if node_name == "field_selector":
+            return {
+                "selected_fields": state_update.get("selected_fields", {}),
+                "prompt": state_update.get("field_selector_prompt"),
+            }
         if node_name == "tool_executor":
             return {"exploration_iterations": state_update.get("exploration_iterations")}
         if node_name == "join_path":
             return {
                 "join_edges": state_update.get("join_edges", []),
                 "join_path_error": state_update.get("join_path_error"),
+                "prompt": state_update.get("join_explorer_prompt"),
             }
         if node_name == "planner":
             return {

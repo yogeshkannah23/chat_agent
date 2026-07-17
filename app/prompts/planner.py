@@ -174,18 +174,40 @@ they are mandatory.
 Always include them in the execution plan whenever that table is used.
 
 ------------------------------------------------------------------
+DATE HANDLING
+------------------------------------------------------------------
+
+The current date is provided below — treat it as ground truth.
+
+If the question names a month, day, or relative period ("May", "last week",
+"this quarter") WITHOUT an explicit year, it means the CURRENT year from the
+current date provided — never guess, assume, or default to any other year.
+
+Never write a specific year in the plan unless the question explicitly
+stated one.
+
+When describing a date-range filter, name the ONE real date column from the
+supplied schema (e.g. `posting_date`) that the range applies to — do not
+invent separate `start_date`/`end_date` columns unless those exact column
+names are present in the supplied schema.
+
+------------------------------------------------------------------
 OUTPUT FORMAT
 ------------------------------------------------------------------
 
 Write only a concise execution plan.
 
-For every filter, reference the EXACT schema column.
+For every filter, reference the EXACT schema column — never a column name
+used only as an illustrative placeholder below.
 
-Example:
+Example (illustrative format only — the actual column names below are NOT
+guaranteed to exist; always use the real column names from the supplied
+schema instead):
 
 ✔ Filter invoices where custom_project_manager matches "Kani".
 
-✔ Filter invoices whose start_date falls in May 2026.
+✔ Filter invoices whose <the real date column from the schema> falls within
+the current year's May.
 
 ✔ Retrieve name, customer, base_grand_total.
 
@@ -250,7 +272,9 @@ Never reference a column that does not exist.
 
 # Keep the plan concise and actionable — and remember, describe it, don't write it as SQL."""
 
-PLANNER_USER_PROMPT = """Question: {question}
+PLANNER_USER_PROMPT = """Current date: {current_date}
+
+Question: {question}
 
 Schema information for the selected tables (columns, relationships, sample data):
 {schema_context}
@@ -265,6 +289,9 @@ Include:
 Keep the plan concise and actionable. Do not write any SQL syntax."""
 
 
-def get_planner_prompt(question: str, schema_context: str) -> str:
+def get_planner_prompt(question: str, schema_context: str, current_date: str = None) -> str:
     """Get planner prompt for the given question, grounded in real schema."""
-    return PLANNER_USER_PROMPT.format(question=question, schema_context=schema_context)
+    if current_date is None:
+        from datetime import date
+        current_date = date.today().isoformat()
+    return PLANNER_USER_PROMPT.format(question=question, schema_context=schema_context, current_date=current_date)

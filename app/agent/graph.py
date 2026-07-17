@@ -6,7 +6,8 @@ import structlog
 from app.agent.state import AgentState
 from app.agent.nodes import (
     table_selector_node,
-    join_path_node,
+    field_selector_node,
+    explore_join_by_ai_node,
     planner_node,
     tool_executor_node,
     sql_generator_node,
@@ -148,8 +149,9 @@ def create_agent_graph() -> StateGraph:
 
     # Add nodes
     workflow.add_node("table_selector", table_selector_node)
+    workflow.add_node("field_selector", field_selector_node)
     workflow.add_node("tool_executor", tool_executor_node)
-    workflow.add_node("join_path", join_path_node)
+    workflow.add_node("join_path", explore_join_by_ai_node)
     workflow.add_node("planner", planner_node)
     workflow.add_node("sql_generator", sql_generator_node)
     workflow.add_node("sql_validator", sql_validator_node)
@@ -168,10 +170,17 @@ def create_agent_graph() -> StateGraph:
         "table_selector",
         check_table_selection,
         {
-            "found": "tool_executor",
+            "found": "field_selector",
             "no_tables": "result_interpreter"
         }
     )
+
+    # Narrow each selected table's column list to what's relevant to the
+    # question before schema exploration does the expensive per-column work
+    # (categorical value lookups) and formats everything for the LLM steps —
+    # core doctypes can have 100+ columns, most of them irrelevant to any
+    # single question.
+    workflow.add_edge("field_selector", "tool_executor")
 
     # Conditional edge for exploration loop
     workflow.add_conditional_edges(
@@ -183,9 +192,9 @@ def create_agent_graph() -> StateGraph:
         }
     )
 
-    # Resolve the exact join columns (if any) between the selected tables
-    # before planning, so the planner is given ground truth instead of
-    # having to infer join columns itself.
+    # Resolve the join columns (if any) between the selected tables from
+    # golden query example precedent before planning, so the planner is
+    # given ground truth instead of having to infer join columns itself.
     workflow.add_edge("join_path", "planner")
 
     # Planner now runs after schema exploration, using real columns/
@@ -256,11 +265,15 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
         "question": question,
         "plan": "",
         "identified_tables": [],
+        "selected_fields": {},
+        "field_selector_prompt": [],
         "join_edges": [],
         "join_path_error": None,
+        "join_explorer_prompt": [],
         "schema_context": [],
         "exploration_iterations": 0,
         "explored_tables": [],
+        "resolved_schema_context": "",
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,
@@ -317,11 +330,15 @@ async def stream_agent(question: str, max_iterations: int = 2):
         "question": question,
         "plan": "",
         "identified_tables": [],
+        "selected_fields": {},
+        "field_selector_prompt": [],
         "join_edges": [],
         "join_path_error": None,
+        "join_explorer_prompt": [],
         "schema_context": [],
         "exploration_iterations": 0,
         "explored_tables": [],
+        "resolved_schema_context": "",
         "sql_query": "",
         "sql_validated": False,
         "validation_error": None,

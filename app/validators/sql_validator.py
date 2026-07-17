@@ -157,18 +157,23 @@ def extract_tables_from_query(sql: str) -> list:
     # Remove comments
     clean_sql = remove_sql_comments(sql)
 
-    # Pattern to match table names after FROM and JOIN
-    # Matches: FROM table_name, JOIN table_name, FROM `table_name`
+    # Pattern to match table names after FROM and JOIN. ERPNext table names
+    # can contain spaces (e.g. `tabTechnology Table`), so a backtick-quoted
+    # name must be captured in full — `\w+` alone would silently truncate it
+    # at the first space and miss the rest of the identifier.
     patterns = [
-        r'\bFROM\s+`?(\w+)`?',
-        r'\bJOIN\s+`?(\w+)`?',
-        r'\bINTO\s+`?(\w+)`?',
-        r'\bUPDATE\s+`?(\w+)`?',
+        r'\bFROM\s+(?:`([^`]+)`|(\w+))',
+        # Covers JOIN, STRAIGHT_JOIN, and LEFT/RIGHT/INNER/OUTER/CROSS JOIN —
+        # `\bJOIN\b` alone misses STRAIGHT_JOIN since `_` is a word character
+        # and doesn't create a boundary before "JOIN".
+        r'\b(?:\w+_)?JOIN\s+(?:`([^`]+)`|(\w+))',
+        r'\bINTO\s+(?:`([^`]+)`|(\w+))',
+        r'\bUPDATE\s+(?:`([^`]+)`|(\w+))',
     ]
 
     for pattern in patterns:
-        matches = re.findall(pattern, clean_sql, re.IGNORECASE)
-        tables.extend(matches)
+        for backtick_match, bare_match in re.findall(pattern, clean_sql, re.IGNORECASE):
+            tables.append(backtick_match or bare_match)
 
     # Remove duplicates and return
     return list(set(tables))

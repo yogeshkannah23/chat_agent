@@ -14,7 +14,6 @@ from app.tools.schema_explorer import (
     get_columns_with_data_impl,
     get_categorical_column_values_impl
 )
-from app.tools.join_path import find_join_path, JoinPathError
 from app.prompts.planner import (
     TABLE_SELECTOR_SYSTEM_PROMPT,
     get_table_selector_prompt,
@@ -26,6 +25,8 @@ from app.prompts.sql_generator import (
     get_sql_generator_prompt,
     SQL_EXAMPLES
 )
+from app.prompts.join_explorer import JOIN_EXPLORER_SYSTEM_PROMPT, get_join_explorer_prompt
+from app.prompts.field_selector import FIELD_SELECTOR_SYSTEM_PROMPT, get_field_selector_prompt
 from app.validators.sql_validator import validate_query, extract_tables_from_query
 from app.validators.cost_estimator import estimate_query_cost, QueryCostError
 from app.database.executor import execute_query
@@ -33,7 +34,11 @@ from app.services.ai_summarizer import generate_error_summary, generate_basic_su
 from app.services.table_description_service import search_similar_tables
 from app.services.result_processor import round_amount_fields
 from app.services import table_rule_service
-from app.services.query_example_service import search_similar_examples, format_examples_as_fewshot
+from app.services.query_example_service import (
+    search_similar_examples,
+    format_examples_as_fewshot,
+    list_examples as list_query_examples
+)
 
 logger = structlog.get_logger()
 
@@ -68,7 +73,7 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
 
         # Narrow candidates by description similarity — this scales past
         # name-only matching as the table count grows.
-        candidates = await search_similar_tables(question, limit=5)
+        candidates = await search_similar_tables(question, limit=10)
         # candidates = [c for c in candidates if c.get("score", 0) > TABLE_CANDIDATE_SCORE_THRESHOLD]
 
         if not candidates:
@@ -144,17 +149,111 @@ async def table_selector_node(state: AgentState) -> Dict[str, Any]:
         }
 
 
-async def join_path_node(state: AgentState) -> Dict[str, Any]:
+async def field_selector_node(state: AgentState) -> Dict[str, Any]:
     """
-    Join path node: Find the exact join columns connecting the selected
-    tables via ERPNext Link/Dynamic Link relationships (BFS across both
-    forward and reverse edges).
+    Field selector node: narrow each selected table's full column list down
+    to the ones plausibly relevant to the question, BEFORE schema
+    exploration does the expensive per-column work (a DISTINCT-value query
+    per categorical-looking column) and formats everything into text for
+    the planner/SQL generator. Core ERPNext doctypes (Sales Invoice,
+    Customer, ...) can have 100+ physical columns — showing all of them for
+    every question wastes tokens on two separate LLM calls and wastes a DB
+    query per irrelevant categorical column.
 
-    This gives the planner and SQL generator the real join path instead of
-    having them guess or infer it from schema text — when a path is found,
-    it's passed through as ground truth; when it isn't (tables genuinely
-    unrelated, or connected only via an unresolvable Dynamic Link), we don't
-    fail the whole request — the planner falls back to reasoning over the
+    Runs after table_selector_node, before tool_executor_node. Selection is
+    advisory, not a hard filter: tool_executor_node always keeps the
+    primary key and any column involved in a Link relationship regardless
+    of what's selected here, so an under-inclusive pick here can never
+    silently break a join.
+
+    Args:
+        state: Current agent state
+
+    Returns:
+        Updated state with selected_fields (table -> list of column names)
+    """
+    question = state["question"]
+    identified_tables = state.get("identified_tables", [])
+    logger.info("Field selector node executing", tables=identified_tables)
+
+    if not identified_tables:
+        return {"selected_fields": {}}
+
+    try:
+        table_columns = {}
+        for table in identified_tables:
+            columns = await describe_table_impl(table)
+            table_columns[table] = [c["name"] for c in columns]
+
+        messages = [
+            {"role": "system", "content": FIELD_SELECTOR_SYSTEM_PROMPT},
+            {"role": "user", "content": get_field_selector_prompt(question, table_columns)}
+        ]
+
+        response = await client.chat.completions.create(
+            model=settings.openai_model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=1500
+        )
+
+        raw = response.choices[0].message.content.strip()
+
+        import json
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+
+        try:
+            selected = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.warning("Field selector returned unparsable output, keeping full column list", raw=raw[:200])
+            return {"selected_fields": {}, "field_selector_prompt": messages}
+
+        # Keep only tables/columns actually offered — discard anything
+        # hallucinated outside that scope.
+        selected_fields = {}
+        for table, cols in selected.items():
+            if table not in table_columns or not isinstance(cols, list):
+                continue
+            valid_cols = set(table_columns[table])
+            selected_fields[table] = [c for c in cols if isinstance(c, str) and c in valid_cols]
+
+        logger.info(
+            "Field selection complete",
+            selected={t: len(c) for t, c in selected_fields.items()},
+            total_available={t: len(c) for t, c in table_columns.items()}
+        )
+
+        return {"selected_fields": selected_fields, "field_selector_prompt": messages}
+
+    except Exception as e:
+        logger.error("Field selector node failed, falling back to full column list", error=str(e))
+        return {"selected_fields": {}}
+
+
+# Cap on how many golden query examples are shown to the AI join explorer —
+# keeps the prompt small and focused on precedent, not an exhaustive dump.
+JOIN_EXPLORER_EXAMPLES_LIMIT = 10
+
+
+async def explore_join_by_ai_node(state: AgentState) -> Dict[str, Any]:
+    """
+    AI join exploration node: find the join columns connecting the selected
+    tables by asking the LLM to spot the pattern in up to
+    JOIN_EXPLORER_EXAMPLES_LIMIT golden query examples (admin-verified
+    question/SQL pairs) tagged to those tables, instead of a schema-metadata
+    BFS. Golden examples capture real join precedent, including joins that
+    rely on custom fields with no formal Link-field metadata — a case a
+    metadata-only algorithm can never see.
+
+    This gives the planner and SQL generator the resolved join path instead
+    of having them guess or infer it from schema text — when a path is
+    found, it's passed through as ground truth; when it isn't (no examples
+    cover these tables, or none show a join between them), we don't fail
+    the whole request — the planner falls back to reasoning over the
     schema_context relationships as before.
 
     Args:
@@ -164,27 +263,139 @@ async def join_path_node(state: AgentState) -> Dict[str, Any]:
         Updated state with join_edges (possibly empty)
     """
     identified_tables = state.get("identified_tables", [])
-    logger.info("Join path node executing", tables=identified_tables)
+    logger.info("AI join exploration node executing", tables=identified_tables)
+
+    if len(identified_tables) <= 1:
+        return {"join_edges": [], "join_path_error": None}
 
     try:
-        join_edges = await find_join_path(identified_tables)
-        logger.info("Join path resolved", edges=len(join_edges))
+        # Gather golden examples tagged to any of the selected tables,
+        # newest first, deduplicated, capped at the limit — these are real,
+        # admin-verified SQL, so any join pattern found in them is grounded
+        # evidence, not a guess.
+        examples = []
+        seen_ids = set()
+        for table in identified_tables:
+            for ex in list_query_examples(table):
+                if ex["id"] not in seen_ids:
+                    seen_ids.add(ex["id"])
+                    examples.append(ex)
+        examples = examples[:JOIN_EXPLORER_EXAMPLES_LIMIT]
+
+        if not examples:
+            logger.info("No golden examples available for AI join exploration")
+            return {
+                "join_edges": [],
+                "join_path_error": f"No golden query examples found for tables: {identified_tables}"
+            }
+
+        messages = [
+            {"role": "system", "content": JOIN_EXPLORER_SYSTEM_PROMPT},
+            {"role": "user", "content": get_join_explorer_prompt(identified_tables, examples)}
+        ]
+
+        response = await client.chat.completions.create(
+            model=settings.openai_model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=300
+        )
+
+        raw = response.choices[0].message.content.strip()
+
+        import json
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+
+        try:
+            edges = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.warning("AI join exploration returned unparsable output", raw=raw[:200])
+            edges = []
+
+        # Only keep edges strictly within the tables we actually selected —
+        # discard anything hallucinated outside that scope before it ever
+        # reaches the planner/SQL generator.
+        valid_edges = [
+            e for e in edges
+            if isinstance(e, dict)
+            and e.get("from_table") in identified_tables
+            and e.get("to_table") in identified_tables
+            and e.get("from_column") and e.get("to_column")
+        ]
+
+        logger.info(
+            "AI join exploration complete",
+            edges=len(valid_edges), examples_used=len(examples)
+        )
+
+        if not valid_edges:
+            return {
+                "join_edges": [],
+                "join_path_error": (
+                    f"No join pattern found in golden examples connecting: {identified_tables}"
+                ),
+                "join_explorer_prompt": messages
+            }
+
         return {
-            "join_edges": join_edges,
-            "join_path_error": None
+            "join_edges": valid_edges,
+            "join_path_error": None,
+            "join_explorer_prompt": messages
         }
-    except JoinPathError as e:
-        logger.warning("No join path found, falling back to planner reasoning", error=str(e))
-        return {
-            "join_edges": [],
-            "join_path_error": str(e)
-        }
+
     except Exception as e:
-        logger.error("Join path node failed", error=str(e))
+        logger.error("AI join exploration node failed", error=str(e))
         return {
             "join_edges": [],
             "join_path_error": str(e)
         }
+
+
+def _build_resolved_schema_context(state: AgentState) -> str:
+    """
+    Schema context augmented with the deterministic join path and
+    admin-authored table rules — ground-truth structural information that
+    both the planner and the SQL generator need to agree on. Built once and
+    shared between the two nodes so the SQL generator sees the exact same
+    resolved join columns/rules the planner reasoned over, instead of only
+    getting them secondhand through however well the plan's English
+    happened to capture them.
+    """
+    schema_context_str = "\n\n".join(state.get("schema_context", []))
+
+    join_edges = state.get("join_edges", [])
+    if join_edges:
+        join_path_str = "\n".join(
+            f"- `{e['from_table']}`.`{e['from_column']}` = `{e['to_table']}`.`{e['to_column']}`"
+            for e in join_edges
+        )
+        schema_context_str += (
+            "\n\nResolved join path (use these exact columns if a join is needed — "
+            "do not invent different join columns):\n" + join_path_str
+        )
+    elif state.get("join_path_error"):
+        schema_context_str += (
+            f"\n\nNote: no direct join path could be resolved automatically "
+            f"between the selected tables ({state['join_path_error']}). If the "
+            f"question truly needs data from more than one of them, look for a "
+            f"connecting column yourself in the schema above; otherwise answer "
+            f"using a single table."
+        )
+
+    # Admin-authored rules for the selected tables (e.g. "always filter
+    # by docstatus = 1") — apply these when deciding filters/joins.
+    rules_map = table_rule_service.get_rules_map(state.get("identified_tables", []))
+    if rules_map:
+        rules_str = "\n".join(f"- `{table}`: {rules}" for table, rules in rules_map.items())
+        schema_context_str += (
+            "\n\nTable-specific rules (must apply these when relevant to the question):\n" + rules_str
+        )
+
+    return schema_context_str
 
 
 async def planner_node(state: AgentState) -> Dict[str, Any]:
@@ -207,35 +418,8 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
     logger.info("Planner node executing", question=question)
 
     try:
-        schema_context_str = "\n\n".join(state.get("schema_context", []))
-
-        join_edges = state.get("join_edges", [])
-        if join_edges:
-            join_path_str = "\n".join(
-                f"- `{e['from_table']}`.`{e['from_column']}` = `{e['to_table']}`.`{e['to_column']}`"
-                for e in join_edges
-            )
-            schema_context_str += (
-                "\n\nResolved join path (use these exact columns if a join is needed — "
-                "do not invent different join columns):\n" + join_path_str
-            )
-        elif state.get("join_path_error"):
-            schema_context_str += (
-                f"\n\nNote: no direct join path could be resolved automatically "
-                f"between the selected tables ({state['join_path_error']}). If the "
-                f"question truly needs data from more than one of them, look for a "
-                f"connecting column yourself in the schema above; otherwise answer "
-                f"using a single table."
-            )
-
-        # Admin-authored rules for the selected tables (e.g. "always filter
-        # by docstatus = 1") — apply these when deciding filters/joins.
-        rules_map = table_rule_service.get_rules_map(state.get("identified_tables", []))
-        if rules_map:
-            rules_str = "\n".join(f"- `{table}`: {rules}" for table, rules in rules_map.items())
-            schema_context_str += (
-                "\n\nTable-specific rules (must apply these when relevant to the question):\n" + rules_str
-            )
+        resolved_schema_context = _build_resolved_schema_context(state)
+        schema_context_str = resolved_schema_context
 
         # Admin-curated sample question/SQL examples retrieved by similarity
         # to this actual question — shown here (not to the SQL generator) so
@@ -270,7 +454,8 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
 
         return {
             "plan": plan,
-            "planner_prompt": messages
+            "planner_prompt": messages,
+            "resolved_schema_context": resolved_schema_context
         }
 
     except Exception as e:
@@ -314,6 +499,8 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
         # "Table: X / Columns:" block in schema_context.
         new_tables = [t for t in tables_to_explore if t not in explored_tables]
 
+        selected_fields = state.get("selected_fields", {})
+
         # Explore each table
         attempted_tables = new_tables[:5]  # Limit to 5 new tables per iteration
         for table in attempted_tables:
@@ -328,6 +515,31 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
                     col for col in columns
                     if col["name"] in columns_with_data or col["key"] == "PRI"
                 ]
+
+                # Get relationships, but only the ones pointing at another
+                # table actually selected for this query — a table can link
+                # to dozens of doctypes (User, Company, Currency, ...) that
+                # are just noise here since they're not in play this turn.
+                relationships = await get_relationships_impl(table)
+                relationships = [
+                    rel for rel in relationships
+                    if rel["references_table"] in tables_to_explore
+                ]
+
+                # Narrow to the fields field_selector_node judged relevant
+                # to this question, if it ran (150+ columns on a core
+                # doctype is otherwise pure token/DB-query waste) — but
+                # always keep the primary key and any Link-relationship
+                # column regardless of that selection, so an under-
+                # inclusive pick can never silently break a join.
+                table_selected_fields = selected_fields.get(table)
+                if table_selected_fields:
+                    relationship_columns = {rel["column"] for rel in relationships}
+                    keep = set(table_selected_fields) | relationship_columns
+                    columns = [
+                        col for col in columns
+                        if col["key"] == "PRI" or col["name"] in keep
+                    ]
 
                 # Ground likely-categorical columns (status, type, ...) with
                 # their real distinct values, so the SQL generator filters
@@ -350,15 +562,6 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
 
                 schema_context.append(schema_info)
 
-                # Get relationships, but only the ones pointing at another
-                # table actually selected for this query — a table can link
-                # to dozens of doctypes (User, Company, Currency, ...) that
-                # are just noise here since they're not in play this turn.
-                relationships = await get_relationships_impl(table)
-                relationships = [
-                    rel for rel in relationships
-                    if rel["references_table"] in tables_to_explore
-                ]
                 if relationships:
                     rel_info = f"\nRelationships for `{table}`:\n"
                     for rel in relationships:
@@ -407,12 +610,13 @@ async def sql_generator_node(state: AgentState) -> Dict[str, Any]:
     logger.info("SQL generator node executing", attempt=attempt)
 
     try:
-        # Prepare schema context. Admin-curated sample examples are shown to
-        # the planner (not here) — the plan it produces already carries
-        # whatever guidance they imply, in plain English.
-        schema_context_str = "\n\n".join(state.get("schema_context", []))
-        # full_context = SQL_EXAMPLES + "\n\n" + schema_context_str
-        full_context = schema_context_str
+        # Schema context, augmented with the same resolved join path and
+        # table rules the planner reasoned over (see _build_resolved_
+        # schema_context) — falls back to rebuilding it directly if the
+        # planner didn't run/failed. Admin-curated sample examples are
+        # shown to the planner only (not here) — the plan it produces
+        # already carries whatever guidance they imply, in plain English.
+        full_context = state.get("resolved_schema_context") or _build_resolved_schema_context(state)
 
         # On a retry, feed the exact DB/validation error from the previous
         # attempt back to the model so it can self-correct (e.g. a column
@@ -443,7 +647,7 @@ async def sql_generator_node(state: AgentState) -> Dict[str, Any]:
         response = await client.chat.completions.create(
             model=settings.openai_model,
             messages=messages,
-            temperature=0.1,  # Low temperature for more deterministic SQL
+            temperature=0.3,  # Low temperature for more deterministic SQL
             max_tokens=1000
         )
 
@@ -496,6 +700,31 @@ async def sql_validator_node(state: AgentState) -> Dict[str, Any]:
     try:
         # Validate SQL syntax and safety
         validate_query(sql)
+
+        # Reject any table the SQL references that wasn't actually explored
+        # this turn — a hallucinated or out-of-scope table (e.g. a plausible-
+        # sounding name the model invented, or truncated/mangled from the
+        # real one) would otherwise only be caught later by a live DB error,
+        # or not at all if the guessed name happens to exist in the database.
+        explored_tables = set(state.get("explored_tables", []))
+        referenced_tables = set(extract_tables_from_query(sql))
+        unknown_tables = {
+            t for t in referenced_tables
+            if t.strip('`') not in explored_tables
+        }
+        if unknown_tables:
+            error_message = (
+                f"SQL references table(s) not present in the explored schema: "
+                f"{', '.join(sorted(unknown_tables))}. Only use tables from the "
+                f"Schema Information provided, copied verbatim."
+            )
+            logger.warning("SQL validation failed: unknown table", tables=list(unknown_tables))
+            return {
+                "sql_validated": False,
+                "validation_error": error_message,
+                "sql_error_feedback": error_message,
+                "error": error_message
+            }
 
         logger.info("SQL validation passed")
 
