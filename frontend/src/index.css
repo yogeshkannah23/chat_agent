@@ -56,7 +56,7 @@ code, pre {
 }
 
 ::selection {
-  background: var(--accent-soft);
+  background: rgba(124, 156, 255, 0.45);
   color: var(--text);
 }
 
@@ -1172,6 +1172,98 @@ code, pre {
   border: 1.5px solid var(--surface);
 }
 
+.tdesc-count-dot {
+  width: auto;
+  height: 14px;
+  min-width: 14px;
+  border-radius: 7px;
+  padding: 0 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  color: #ffffff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
+}
+
+/* ---------- Query examples panel ---------- */
+
+.qex-intro {
+  margin: 0 0 4px;
+}
+
+.qex-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.qex-add-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 8px 16px;
+  margin-top: 0;
+}
+
+.qex-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.qex-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: opacity 0.15s;
+  min-width: 0;
+}
+
+.qex-row-disabled {
+  opacity: 0.55;
+}
+
+.qex-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qex-delete {
+  background: transparent;
+  border: none;
+  color: var(--text-faint);
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s, background 0.15s;
+}
+
+.qex-delete:hover {
+  color: var(--error);
+  background: var(--error-soft);
+}
+
+.qex-sql {
+  font-family: 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+}
+
 .tdesc-preview {
   display: flex;
   align-items: flex-start;
@@ -1238,6 +1330,10 @@ code, pre {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+}
+
+.modal-panel-wide {
+  max-width: 1040px;
 }
 
 .modal-header {

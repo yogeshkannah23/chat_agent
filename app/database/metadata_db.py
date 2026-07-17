@@ -56,6 +56,24 @@ table_rules = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# Admin-authored sample question/SQL pairs for a table, used as retrieved
+# few-shot examples in SQL generation — the closest few to the user's actual
+# question are pulled from Qdrant, the same pattern used for table
+# selection. Plain CRUD rows, not versioned (unlike descriptions/rules
+# above) since each example is its own independent record, not a single
+# evolving value per table.
+query_examples = Table(
+    "query_examples",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("table_name", String(255), nullable=False, index=True),
+    Column("question", Text, nullable=False),
+    Column("sql", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("updated_by", String(255), nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 
 async def init_metadata_db() -> None:
     """Initialize the metadata Postgres connection pool and create tables."""

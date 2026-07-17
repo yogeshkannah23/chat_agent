@@ -14,7 +14,7 @@ import asyncio
 import structlog
 
 from app.config import settings
-from app.repositories import table_description_repo, table_rule_repo
+from app.repositories import table_description_repo, table_rule_repo, query_example_repo
 from app.services.embeddings import embed_text
 from app.tools.schema_explorer import describe_table_impl, recent_sample_rows_impl, get_table_row_counts_impl
 from app.prompts.table_description import TABLE_DESCRIPTION_SYSTEM_PROMPT, get_table_description_prompt
@@ -149,6 +149,10 @@ async def list_descriptions(
     enabled_map = table_description_repo.get_enabled_map()
     row_counts = await get_table_row_counts_impl()
 
+    example_counts: Dict[str, int] = {}
+    for ex in query_example_repo.list_examples():
+        example_counts[ex["table_name"]] = example_counts.get(ex["table_name"], 0) + 1
+
     items = [
         {
             "table_name": table,
@@ -160,6 +164,7 @@ async def list_descriptions(
             "row_count": row_counts.get(table, 0),
             "rules": current_rules.get(table, {}).get("rules"),
             "rules_version": current_rules.get(table, {}).get("version"),
+            "example_count": example_counts.get(table, 0),
         }
         for table in page_tables
     ]

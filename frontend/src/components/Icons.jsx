@@ -69,3 +69,9 @@ export const IconEdit = (p) => (
 export const IconClose = (p) => (
   <svg {...base} {...p}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
 )
+export const IconTrash = (p) => (
+  <svg {...base} {...p}><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>
+)
+export const IconPlus = (p) => (
+  <svg {...base} {...p}><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+)

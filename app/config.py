@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333
     qdrant_collection: str = "table_descriptions"
+    qdrant_examples_collection: str = "query_examples"
 
     # Metadata SQLite (source of truth for table descriptions — separate
     # from the read-only ERPNext MariaDB above; a lightweight app-owned

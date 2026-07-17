@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { IconClose } from './Icons'
 
-export default function Modal({ title, onClose, children }) {
+export default function Modal({ title, onClose, children, wide }) {
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'Escape') onClose()
@@ -12,7 +12,7 @@ export default function Modal({ title, onClose, children }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+      <div className={`modal-panel ${wide ? 'modal-panel-wide' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3>{title}</h3>
           <button className="icon-button" onClick={onClose} title="Close">

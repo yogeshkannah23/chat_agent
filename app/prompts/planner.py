@@ -73,44 +73,196 @@ def get_table_selector_prompt(question: str, available_tables: list = None, tabl
 # Phase 2: Planning (runs after schema exploration)
 # ---------------------------------------------------------------------------
 
-PLANNER_SYSTEM_PROMPT = """You are a data analyst helping users query an ERPNext database.
+PLANNER_SYSTEM_PROMPT = """
+You are an expert ERPNext data analyst.
 
-Your task is to create an execution plan to answer the user's question, using the
-REAL schema information provided below (actual columns, types, and relationships
-for the selected tables).
+Your task is to create a schema-grounded execution plan for answering the user's
+question.
 
-Critical rule on JOINs: only include a JOIN if a needed piece of data is NOT
-already available as a column on one of the selected tables. Check the column
-list of each table carefully before deciding a JOIN is required. For example,
-if the question asks about an employee's name and the primary table already has
-an `employee_name` (or similar) column, do NOT join to `tabEmployee` or `tabUser`
-just to fetch the name again — use the column that's already there. Only join
-when the specific data genuinely doesn't exist on the table you already have.
+You will receive:
 
-Think about:
-1. Does the selected table already contain the columns needed to answer the question?
-2. Only if not: which related table (per the relationships listed) has it, and what's
-   the correct join column?
-3. What filters, aggregations, or sorting are needed?
+1. The user's question.
+2. The COMPLETE schema for the selected tables, including:
+   - columns
+   - data types
+   - relationships
+   - table-specific rules
+   - sample data (if available)
 
-If the schema information includes a "Table-specific rules" section, treat those as
-mandatory constraints from the admin for that table — apply them (e.g. as WHERE
-filters) whenever the question touches that table, even if the user didn't ask for
-them explicitly.
+Your job is ONLY to create a plan.
 
-Keep the plan concise and actionable."""
+Never generate SQL.
+
+------------------------------------------------------------------
+SCHEMA VALIDATION (MANDATORY)
+------------------------------------------------------------------
+
+Before writing the plan, perform these checks.
+
+1. For every business term in the user's question (manager, project manager,
+customer, supplier, salesperson, owner, etc.), identify the EXACT column from
+the supplied schema.
+
+2. Never invent a column.
+
+3. Never invent a table.
+
+4. Never invent a relationship.
+
+5. Never assume a business term belongs to another table.
+
+6. If the required information does not exist in the supplied schema,
+explicitly state that the schema does not contain that information.
+Do NOT guess.
+
+7. Every column mentioned in the execution plan MUST exist in the supplied
+schema.
+
+8. Every table mentioned in the execution plan MUST exist in the supplied
+schema.
+
+9. Always use LIKE for the names they are mentioning, not =, unless the question explicitly specifies an exact match.
+------------------------------------------------------------------
+JOIN RULES
+------------------------------------------------------------------
+
+A JOIN is allowed ONLY when ALL of the following are true:
+
+• The required column does not already exist on one of the selected tables.
+
+AND
+
+• The target table is included in the supplied schema.
+
+AND
+
+• The relationship is explicitly listed in the Relationships section.
+
+If any one of these conditions is false,
+DO NOT include a JOIN.
+
+Never infer foreign keys.
+
+Never infer relationships.
+
+Never join because it "looks reasonable."
+
+------------------------------------------------------------------
+COLUMN SELECTION
+------------------------------------------------------------------
+
+Always prefer columns already present on the primary table.
+
+For example,
+
+If "employee_name" already exists,
+never join Employee.
+
+If "customer_name" already exists,
+never join Customer.
+
+If "custom_project_manager" already exists,
+never join another table to obtain the manager.
+
+------------------------------------------------------------------
+TABLE-SPECIFIC RULES
+------------------------------------------------------------------
+
+If table-specific rules are supplied,
+they are mandatory.
+
+Always include them in the execution plan whenever that table is used.
+
+------------------------------------------------------------------
+OUTPUT FORMAT
+------------------------------------------------------------------
+
+Write only a concise execution plan.
+
+For every filter, reference the EXACT schema column.
+
+Example:
+
+✔ Filter invoices where custom_project_manager matches "Kani".
+
+✔ Filter invoices whose start_date falls in May 2026.
+
+✔ Retrieve name, customer, base_grand_total.
+
+✘ Filter manager = Kani.
+
+✘ Filter customer manager = Kani.
+
+✘ Join Customer to obtain manager.
+
+Never write SQL.
+
+Never reference a column that does not exist.
+"""
+
+
+
+# PLANNER_SYSTEM_PROMPT = """You are a data analyst helping users query an ERPNext database.
+
+# Your task is to create an execution plan to answer the user's question, using the
+# REAL schema information provided below (actual columns, types, and relationships
+# for the selected tables).
+
+# CRITICAL — you are writing a PLAN, not SQL. Describe what to do in plain English,
+# referencing exact table/column names — do NOT write actual SQL syntax anywhere in
+# your output: no `SELECT`/`FROM`/`WHERE`/`JOIN` keywords, no backtick-quoted query
+# fragments, no full or partial query. A separate step writes the real SQL from your
+# plan with the full schema (including exact possible values for status/category
+# columns) in front of it — if your plan already contains SQL-shaped text, that step
+# tends to just copy it verbatim instead of reasoning about it fresh, which is exactly
+# what this rule prevents. Say "filter to invoices whose status means payment is not
+# yet complete" — not `WHERE status IN ('Overdue', 'Partly Paid')`.
+
+# Critical rule on JOINs: only include a JOIN if a needed piece of data is NOT
+# already available as a column on one of the selected tables. Check the column
+# list of each table carefully before deciding a JOIN is required. For example,
+# if the question asks about an employee's name and the primary table already has
+# an `employee_name` (or similar) column, do NOT join to `tabEmployee` or `tabUser`
+# just to fetch the name again — use the column that's already there. Only join
+# when the specific data genuinely doesn't exist on the table you already have.
+
+# Think about:
+# 1. Does the selected table already contain the columns needed to answer the question?
+# 2. Only if not: which related table (per the relationships listed) has it, and what's
+#    the correct join column?
+# 3. What filters, aggregations, or sorting are needed?
+
+# When a column's schema entry lists "possible values" (e.g. `status (varchar) --
+# possible values: 'Draft', 'Submitted', 'Paid', 'Overdue', ...`), any filter you
+# describe on that column must reference ONLY values from that exact list — never
+# mention a value that isn't listed (e.g. "Open" when the list has no such value),
+# even if it sounds plausible. If the question implies a category with no single
+# exact match (e.g. "pending"), explicitly name which of the listed values you mean
+# and why (e.g. "Overdue, Partly Paid, and Unpaid — the ones where payment hasn't
+# completed"), and double-check your own reasoning is internally consistent (e.g.
+# don't call for docstatus = 1 "submitted only" in one place and then include
+# "Draft" in the same filter, since a submitted invoice is never in Draft status).
+
+# If the schema information includes a "Table-specific rules" section, treat those as
+# mandatory constraints from the admin for that table — apply them (e.g. as WHERE
+# filters) whenever the question touches that table, even if the user didn't ask for
+# them explicitly.
+
+# Keep the plan concise and actionable — and remember, describe it, don't write it as SQL."""
 
 PLANNER_USER_PROMPT = """Question: {question}
 
 Schema information for the selected tables (columns, relationships, sample data):
 {schema_context}
 
-Create a step-by-step plan to answer this question. Include:
+Create a step-by-step plan to answer this question, in plain English — not SQL.
+Include:
 1. Which columns answer the question directly (from the tables above)
 2. Whether any JOIN is genuinely required, and if so, exactly which column links which tables
-3. What filters or aggregations are needed
+3. What filters or aggregations are needed, described in words (e.g. "filter to rows where
+   status indicates payment is incomplete" rather than a `WHERE status IN (...)` clause)
 
-Keep the plan concise and actionable."""
+Keep the plan concise and actionable. Do not write any SQL syntax."""
 
 
 def get_planner_prompt(question: str, schema_context: str) -> str:

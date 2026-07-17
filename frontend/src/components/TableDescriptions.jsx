@@ -10,8 +10,9 @@ import {
   generateTableDescription,
   bulkUpdateTableEnabled,
 } from '../api'
-import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle, IconRule, IconEdit } from './Icons'
+import { IconDatabase, IconLogout, IconChevron, IconCheck, IconAlert, IconSearch, IconSparkle, IconRule, IconEdit, IconCode } from './Icons'
 import Modal from './Modal'
+import QueryExamples from './QueryExamples'
 
 function truncatePreview(str, n) {
   if (!str) return ''
@@ -38,6 +39,8 @@ function TableCard({ sid, item, onSaved, onToggled }) {
   const [rulesHistory, setRulesHistory] = useState(null)
   const [rulesHistoryLoading, setRulesHistoryLoading] = useState(false)
   const rulesDirty = rules !== (item.rules || '')
+
+  const [examplesModalOpen, setExamplesModalOpen] = useState(false)
 
   const dirty = description !== (item.description || '')
 
@@ -149,6 +152,14 @@ function TableCard({ sid, item, onSaved, onToggled }) {
       <div className="tdesc-card-head">
         <code className="tdesc-name">{item.table_name}</code>
         <div className="tdesc-card-head-actions">
+          <button
+            className="tdesc-rules-toggle"
+            onClick={() => setExamplesModalOpen(true)}
+            title="Sample question/SQL examples for the SQL generator"
+          >
+            <IconCode width={14} height={14} />
+            {item.example_count > 0 && <span className="tdesc-rules-dot tdesc-count-dot">{item.example_count}</span>}
+          </button>
           <button
             className="tdesc-rules-toggle"
             onClick={openRulesModal}
@@ -278,6 +289,16 @@ function TableCard({ sid, item, onSaved, onToggled }) {
               ))}
             </div>
           )}
+        </Modal>
+      )}
+
+      {examplesModalOpen && (
+        <Modal title={`Sample queries — ${item.table_name}`} onClose={() => setExamplesModalOpen(false)} wide>
+          <QueryExamples
+            sid={sid}
+            tableName={item.table_name}
+            onCountChange={(updater) => onSaved(item.table_name, { example_count: updater(item.example_count) })}
+          />
         </Modal>
       )}
     </div>

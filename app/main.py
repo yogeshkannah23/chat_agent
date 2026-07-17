@@ -11,6 +11,11 @@ from app.database.metadata_db import init_metadata_db, close_metadata_db
 from app.cache.redis_cache import init_redis, close_redis
 from app.vectorstore.qdrant_client import ensure_collection, collection_point_count
 from app.services.table_description_service import reindex_all
+from app.vectorstore.query_example_vectors import (
+    ensure_examples_collection,
+    examples_collection_point_count,
+)
+from app.services.query_example_service import reindex_all as reindex_examples
 
 logger = structlog.get_logger()
 
@@ -57,6 +62,19 @@ async def lifespan(app: FastAPI):
         # Non-fatal: table selection falls back to the full table list when
         # vector search is unavailable, so don't block startup on this.
         logger.error("Failed to initialize Qdrant", error=str(e))
+
+    try:
+        await ensure_examples_collection()
+        # Same backfill safety net as table descriptions above, for the
+        # query-examples collection.
+        if await examples_collection_point_count() == 0:
+            reindexed = await reindex_examples()
+            if reindexed:
+                logger.info("Backfilled query-examples Qdrant from metadata database", count=reindexed)
+    except Exception as e:
+        # Non-fatal: SQL generation falls back to the static SQL_EXAMPLES
+        # when this is unavailable, so don't block startup on this.
+        logger.error("Failed to initialize query-examples Qdrant collection", error=str(e))
 
     logger.info("Server startup complete")
 

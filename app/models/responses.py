@@ -68,6 +68,7 @@ class TableDescriptionItem(BaseModel):
     row_count: int = 0
     rules: Optional[str] = Field(None, description="Rules the planner applies for this table, if any have been set")
     rules_version: Optional[int] = None
+    example_count: int = Field(0, description="Number of sample question/SQL few-shot examples saved for this table")
 
 
 class TableRulesHistoryItem(BaseModel):
@@ -99,6 +100,17 @@ class BulkTableEnabledResponse(BaseModel):
     """Result of a bulk include/exclude action."""
     updated_count: int = Field(..., description="Number of tables updated")
     enabled: bool = Field(..., description="State that was applied to all of them")
+
+
+class QueryExampleItem(BaseModel):
+    """A sample question/SQL few-shot example for a table."""
+    id: int
+    table_name: str
+    question: str
+    sql: str
+    enabled: bool
+    updated_by: Optional[str] = None
+    updated_at: datetime
 
 
 class TableDescriptionHistoryItem(BaseModel):

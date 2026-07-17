@@ -11,7 +11,8 @@ from app.tools.schema_explorer import (
     describe_table_impl,
     search_columns_impl,
     get_relationships_impl,
-    get_columns_with_data_impl
+    get_columns_with_data_impl,
+    get_categorical_column_values_impl
 )
 from app.tools.join_path import find_join_path, JoinPathError
 from app.prompts.planner import (
@@ -32,6 +33,7 @@ from app.services.ai_summarizer import generate_error_summary, generate_basic_su
 from app.services.table_description_service import search_similar_tables
 from app.services.result_processor import round_amount_fields
 from app.services import table_rule_service
+from app.services.query_example_service import search_similar_examples, format_examples_as_fewshot
 
 logger = structlog.get_logger()
 
@@ -235,6 +237,21 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
                 "\n\nTable-specific rules (must apply these when relevant to the question):\n" + rules_str
             )
 
+        # Admin-curated sample question/SQL examples retrieved by similarity
+        # to this actual question — shown here (not to the SQL generator) so
+        # the plan can be informed by how similar questions were correctly
+        # answered before. Reference only: the planner still must not copy
+        # these into its own output as SQL, per the system prompt.
+        retrieved_examples = await search_similar_examples(question, limit=5)
+        if retrieved_examples:
+            examples_str = format_examples_as_fewshot(retrieved_examples)
+            schema_context_str += (
+                "\n\nSimilar past questions and their correct SQL (for reference only — "
+                "use them to inform your plan, e.g. which columns/filters they relied on, "
+                "but describe your own plan in plain English, don't copy this SQL into it):\n"
+                + examples_str
+            )
+
         messages = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
             {"role": "user", "content": get_planner_prompt(question, schema_context_str)}
@@ -312,13 +329,23 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
                     if col["name"] in columns_with_data or col["key"] == "PRI"
                 ]
 
-                schema_info = f"\nTable: {table}\nColumns:\n"
+                # Ground likely-categorical columns (status, type, ...) with
+                # their real distinct values, so the SQL generator filters
+                # on values that actually exist instead of a plausible-
+                # sounding guess (e.g. `status = 'Open'` when the real
+                # values are Draft/Submitted/Paid/Overdue/...).
+                categorical_values = await get_categorical_column_values_impl(table, columns)
+
+                schema_info = f"\nTable: `{table}`\nColumns:\n"
                 for col in columns:
                     schema_info += f"  - {col['name']} ({col['type']})"
                     if col['key'] == 'PRI':
                         schema_info += " PRIMARY KEY"
                     if col['comment']:
                         schema_info += f" -- {col['comment']}"
+                    if col['name'] in categorical_values:
+                        values_str = ", ".join(f"'{v}'" for v in categorical_values[col['name']])
+                        schema_info += f" -- possible values: {values_str}"
                     schema_info += "\n"
 
                 schema_context.append(schema_info)
@@ -333,9 +360,9 @@ async def tool_executor_node(state: AgentState) -> Dict[str, Any]:
                     if rel["references_table"] in tables_to_explore
                 ]
                 if relationships:
-                    rel_info = f"\nRelationships for {table}:\n"
+                    rel_info = f"\nRelationships for `{table}`:\n"
                     for rel in relationships:
-                        rel_info += f"  - {rel['column']} -> {rel['references_table']}.{rel['references_column']}\n"
+                        rel_info += f"  - {rel['column']} -> `{rel['references_table']}`.{rel['references_column']}\n"
                     schema_context.append(rel_info)
 
             except Exception as e:
@@ -380,11 +407,12 @@ async def sql_generator_node(state: AgentState) -> Dict[str, Any]:
     logger.info("SQL generator node executing", attempt=attempt)
 
     try:
-        # Prepare schema context
+        # Prepare schema context. Admin-curated sample examples are shown to
+        # the planner (not here) — the plan it produces already carries
+        # whatever guidance they imply, in plain English.
         schema_context_str = "\n\n".join(state.get("schema_context", []))
-
-        # Add few-shot examples
-        full_context = SQL_EXAMPLES + "\n\n" + schema_context_str
+        # full_context = SQL_EXAMPLES + "\n\n" + schema_context_str
+        full_context = schema_context_str
 
         # On a retry, feed the exact DB/validation error from the previous
         # attempt back to the model so it can self-correct (e.g. a column

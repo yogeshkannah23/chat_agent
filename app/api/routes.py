@@ -12,14 +12,17 @@ from app.auth.erpnext_auth import ERPNextUser, login_to_erpnext, AuthenticationE
 from app.models.requests import (
     ChatRequest, QueryRequest, LoginRequest,
     TableDescriptionUpdateRequest, TableEnabledUpdateRequest, BulkTableEnabledRequest,
-    TableRulesUpdateRequest
+    TableRulesUpdateRequest, QueryExampleCreateRequest, QueryExampleUpdateRequest,
+    QueryExampleEnabledRequest
 )
 from app.models.responses import (
     QueryResponse, HealthResponse, StreamEvent, LoginResponse,
     TableDescriptionItem, TableDescriptionHistoryItem, GenerateDescriptionResponse,
-    TableDescriptionListResponse, BulkTableEnabledResponse, TableRulesHistoryItem
+    TableDescriptionListResponse, BulkTableEnabledResponse, TableRulesHistoryItem,
+    QueryExampleItem
 )
 from app.services import table_rule_service
+from app.services import query_example_service
 from typing import Optional
 from app.agent.graph import run_agent, stream_agent
 from app.database.connection import check_db_health
@@ -179,6 +182,177 @@ async def update_table_rules(
         raise
     except Exception as e:
         logger.error("Update table rules error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.get("/api/v1/table-descriptions/{table_name}/examples", response_model=list[QueryExampleItem])
+async def get_query_examples(
+    table_name: str,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    List a table's sample question/SQL few-shot examples, newest first.
+
+    Args:
+        table_name: Name of the table
+        user: Authenticated admin user
+
+    Returns:
+        List of examples
+    """
+    try:
+        return query_example_service.list_examples(table_name)
+
+    except Exception as e:
+        logger.error("List query examples error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.post("/api/v1/table-descriptions/{table_name}/examples", response_model=QueryExampleItem)
+async def create_query_example(
+    table_name: str,
+    request: QueryExampleCreateRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Add a sample question/SQL example for a table — embedded and indexed so
+    it can be retrieved as a few-shot example for similar future questions.
+
+    Args:
+        table_name: Name of the table
+        request: The sample question and its correct SQL
+        user: Authenticated admin user
+
+    Returns:
+        The newly created example
+    """
+    try:
+        all_tables = await list_tables_impl()
+        if table_name not in all_tables:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Table '{table_name}' does not exist"
+            )
+
+        return await query_example_service.create_example(
+            table_name, request.question, request.sql, user.username
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Create query example error", table=table_name, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.put("/api/v1/table-descriptions/{table_name}/examples/{example_id}", response_model=QueryExampleItem)
+async def update_query_example(
+    table_name: str,
+    example_id: int,
+    request: QueryExampleUpdateRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Edit an existing sample question/SQL example. Re-embeds and re-indexes
+    it if currently enabled.
+
+    Args:
+        table_name: Name of the table (for routing/consistency, not re-validated against the example)
+        example_id: Example id
+        request: New question/SQL text
+        user: Authenticated admin user
+
+    Returns:
+        The updated example
+    """
+    try:
+        updated = await query_example_service.update_example(example_id, request.question, request.sql)
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Example not found")
+        return updated
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Update query example error", example_id=example_id, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.put("/api/v1/table-descriptions/{table_name}/examples/{example_id}/enabled", response_model=QueryExampleItem)
+async def update_query_example_enabled(
+    table_name: str,
+    example_id: int,
+    request: QueryExampleEnabledRequest,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Include/exclude a sample example from few-shot retrieval. Disabling
+    removes its point from Qdrant but leaves the example itself in SQLite.
+
+    Args:
+        table_name: Name of the table (for routing/consistency)
+        example_id: Example id
+        request: Desired enabled state
+        user: Authenticated admin user
+
+    Returns:
+        The updated example
+    """
+    try:
+        updated = await query_example_service.set_enabled(example_id, request.enabled)
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Example not found")
+        return updated
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Update query example enabled error", example_id=example_id, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@router.delete("/api/v1/table-descriptions/{table_name}/examples/{example_id}")
+async def delete_query_example(
+    table_name: str,
+    example_id: int,
+    user: ERPNextUser = Depends(get_current_admin)
+):
+    """
+    Delete a sample question/SQL example.
+
+    Args:
+        table_name: Name of the table (for routing/consistency)
+        example_id: Example id
+        user: Authenticated admin user
+
+    Returns:
+        Whether it was deleted
+    """
+    try:
+        deleted = await query_example_service.delete_example(example_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Example not found")
+        return {"deleted": True}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Delete query example error", example_id=example_id, error=str(e))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)

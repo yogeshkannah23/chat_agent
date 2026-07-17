@@ -157,6 +157,72 @@ export async function updateTableRules(sid, tableName, rules) {
   return response.json()
 }
 
+export async function fetchQueryExamples(sid, tableName) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/examples`, {
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function createQueryExample(sid, tableName, { question, sql }) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/examples`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ question, sql }),
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function updateQueryExample(sid, tableName, exampleId, { question, sql }) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/examples/${exampleId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ question, sql }),
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function updateQueryExampleEnabled(sid, tableName, exampleId, enabled) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/examples/${exampleId}/enabled`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: sid,
+    },
+    body: JSON.stringify({ enabled }),
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
+export async function deleteQueryExample(sid, tableName, exampleId) {
+  const response = await fetch(`/api/v1/table-descriptions/${encodeURIComponent(tableName)}/examples/${exampleId}`, {
+    method: 'DELETE',
+    headers: { Authorization: sid },
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response))
+  }
+  return response.json()
+}
+
 /**
  * Stream a chat question via SSE. The backend's /api/v1/chat endpoint needs
  * a POST body + custom Authorization header, which the native EventSource

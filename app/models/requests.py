@@ -51,3 +51,20 @@ class BulkTableEnabledRequest(BaseModel):
         description="Only act on tables currently in this vector-search state (omit for no filter)"
     )
     search: Optional[str] = Field(default=None, description="Only act on table names containing this text (case-insensitive)")
+
+
+class QueryExampleCreateRequest(BaseModel):
+    """Request to add a sample question/SQL few-shot example for a table."""
+    question: str = Field(..., min_length=1, max_length=1000, description="Sample natural-language question")
+    sql: str = Field(..., min_length=1, max_length=4000, description="The SQL query that correctly answers it")
+
+
+class QueryExampleUpdateRequest(BaseModel):
+    """Request to edit an existing sample question/SQL example."""
+    question: str = Field(..., min_length=1, max_length=1000)
+    sql: str = Field(..., min_length=1, max_length=4000)
+
+
+class QueryExampleEnabledRequest(BaseModel):
+    """Request to include/exclude a sample example from few-shot retrieval."""
+    enabled: bool = Field(..., description="Whether this example should be retrievable as a few-shot example")

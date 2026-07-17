@@ -429,6 +429,80 @@ async def get_columns_with_data_impl(table_name: str) -> set:
     return columns_with_data
 
 
+# Column names containing any of these (case-insensitive) are treated as
+# likely categorical/enum-like fields worth grounding with real values —
+# without this, the LLM has to guess plausible-sounding values (e.g. a
+# hallucinated status like "Open") instead of using what's actually there.
+CATEGORICAL_COLUMN_NAME_HINTS = ["status", "type", "state", "priority", "category", "gender", "salutation"]
+MAX_CATEGORICAL_VALUES = 15
+
+
+async def get_categorical_column_values_impl(
+    table_name: str, columns: List[Dict[str, Any]]
+) -> Dict[str, List[str]]:
+    """
+    For likely-categorical string columns (name matches a hint like
+    `status`/`type`), fetch their actual distinct values from the table —
+    grounds the LLM in real data instead of it inventing a plausible-looking
+    value that doesn't exist (e.g. filtering on `status = 'Open'` when the
+    real values are Draft/Submitted/Paid/Overdue/...).
+
+    Only returns values for columns with few enough distinct values to
+    usefully ground the LLM — skips high-cardinality columns that happen to
+    match a name hint but aren't actually a small fixed set (e.g. a
+    free-text field).
+
+    Args:
+        table_name: Name of the table
+        columns: Column info as returned by describe_table_impl (reused,
+            not re-fetched, since callers already have it)
+
+    Returns:
+        Dict mapping column name to its distinct values (only for columns
+        that qualified)
+    """
+    table_name = sanitize_table_name(table_name)
+
+    candidates = [
+        col for col in columns
+        if col["type"] in ("varchar", "char")
+        and any(hint in col["name"].lower() for hint in CATEGORICAL_COLUMN_NAME_HINTS)
+    ]
+    if not candidates:
+        return {}
+
+    cache_key = f"table_categorical_values:{table_name}"
+    cached = await get_schema_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    values_by_column: Dict[str, List[str]] = {}
+
+    for col in candidates:
+        column_name = sanitize_column_name(col["name"])
+        query = (
+            f"SELECT DISTINCT `{column_name}` AS value FROM `{table_name}` "
+            f"WHERE `{column_name}` IS NOT NULL AND `{column_name}` != '' "
+            f"LIMIT {MAX_CATEGORICAL_VALUES + 1}"
+        )
+        results = await execute_query(query)
+        distinct_values = [str(row["value"]) for row in results]
+
+        # More than the cap means this isn't really a small fixed enum —
+        # leave it out rather than dumping a huge, unhelpful value list.
+        if 0 < len(distinct_values) <= MAX_CATEGORICAL_VALUES:
+            values_by_column[col["name"]] = distinct_values
+
+    await set_schema_cache(cache_key, values_by_column)
+
+    logger.info(
+        "Categorical column values retrieved",
+        table=table_name,
+        columns=list(values_by_column.keys())
+    )
+    return values_by_column
+
+
 async def get_indexes_impl(table_name: str) -> List[Dict[str, Any]]:
     """
     Get indexes for a table.
