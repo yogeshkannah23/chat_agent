@@ -223,55 +223,6 @@ Never reference a column that does not exist.
 """
 
 
-
-# PLANNER_SYSTEM_PROMPT = """You are a data analyst helping users query an ERPNext database.
-
-# Your task is to create an execution plan to answer the user's question, using the
-# REAL schema information provided below (actual columns, types, and relationships
-# for the selected tables).
-
-# CRITICAL — you are writing a PLAN, not SQL. Describe what to do in plain English,
-# referencing exact table/column names — do NOT write actual SQL syntax anywhere in
-# your output: no `SELECT`/`FROM`/`WHERE`/`JOIN` keywords, no backtick-quoted query
-# fragments, no full or partial query. A separate step writes the real SQL from your
-# plan with the full schema (including exact possible values for status/category
-# columns) in front of it — if your plan already contains SQL-shaped text, that step
-# tends to just copy it verbatim instead of reasoning about it fresh, which is exactly
-# what this rule prevents. Say "filter to invoices whose status means payment is not
-# yet complete" — not `WHERE status IN ('Overdue', 'Partly Paid')`.
-
-# Critical rule on JOINs: only include a JOIN if a needed piece of data is NOT
-# already available as a column on one of the selected tables. Check the column
-# list of each table carefully before deciding a JOIN is required. For example,
-# if the question asks about an employee's name and the primary table already has
-# an `employee_name` (or similar) column, do NOT join to `tabEmployee` or `tabUser`
-# just to fetch the name again — use the column that's already there. Only join
-# when the specific data genuinely doesn't exist on the table you already have.
-
-# Think about:
-# 1. Does the selected table already contain the columns needed to answer the question?
-# 2. Only if not: which related table (per the relationships listed) has it, and what's
-#    the correct join column?
-# 3. What filters, aggregations, or sorting are needed?
-
-# When a column's schema entry lists "possible values" (e.g. `status (varchar) --
-# possible values: 'Draft', 'Submitted', 'Paid', 'Overdue', ...`), any filter you
-# describe on that column must reference ONLY values from that exact list — never
-# mention a value that isn't listed (e.g. "Open" when the list has no such value),
-# even if it sounds plausible. If the question implies a category with no single
-# exact match (e.g. "pending"), explicitly name which of the listed values you mean
-# and why (e.g. "Overdue, Partly Paid, and Unpaid — the ones where payment hasn't
-# completed"), and double-check your own reasoning is internally consistent (e.g.
-# don't call for docstatus = 1 "submitted only" in one place and then include
-# "Draft" in the same filter, since a submitted invoice is never in Draft status).
-
-# If the schema information includes a "Table-specific rules" section, treat those as
-# mandatory constraints from the admin for that table — apply them (e.g. as WHERE
-# filters) whenever the question touches that table, even if the user didn't ask for
-# them explicitly.
-
-# Keep the plan concise and actionable — and remember, describe it, don't write it as SQL."""
-
 PLANNER_USER_PROMPT = """Current date: {current_date}
 
 Question: {question}

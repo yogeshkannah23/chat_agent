@@ -9,8 +9,7 @@ let nextId = 1
 
 const SUGGESTIONS = [
   'How many active customers do we have?',
-  'Show total revenue for this month',
-  'What items are currently out of stock?',
+  'Give me the top 10 customer by revenue last month',
 ]
 
 export default function Chat({ onManageTables }) {
