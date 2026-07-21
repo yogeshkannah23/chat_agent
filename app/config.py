@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4-turbo-preview"
     embedding_model: str = "text-embedding-3-small"
 
+    # Ollama (local model, used for the final result-summarizer step only —
+    # a lightweight task well-suited to a small local model instead of
+    # spending an OpenAI call on it)
+    ollama_base_url: str = "http://192.168.13.242:11434"
+    ollama_summarizer_model: str = "qwen2.5:3b"
+    ollama_timeout: int = 60
+
     # Qdrant (vector index for table descriptions)
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333

@@ -2,11 +2,13 @@ import { useState } from 'react'
 import {
   IconSearch, IconLayers, IconLink, IconCompass, IconCode,
   IconCheck, IconGauge, IconPlay, IconMessage, IconChevron, IconSparkle,
+  IconRule,
 } from './Icons'
 
 const STEP_META = {
   start: { Icon: IconSparkle, label: 'Starting' },
   selecting_tables: { Icon: IconSearch, label: 'Selecting tables' },
+  selecting_fields: { Icon: IconRule, label: 'Selecting fields' },
   exploring: { Icon: IconLayers, label: 'Exploring schema' },
   resolving_joins: { Icon: IconLink, label: 'Resolving joins' },
   planning: { Icon: IconCompass, label: 'Planning' },
@@ -27,6 +29,12 @@ function summarize(step) {
       return detail.identified_tables?.length
         ? `${detail.identified_tables.length} table(s): ${detail.identified_tables.join(', ')}`
         : 'No tables identified'
+    case 'field_selector': {
+      const counts = Object.values(detail.selected_fields || {}).map((c) => c.length)
+      return counts.length
+        ? `${counts.reduce((a, b) => a + b, 0)} field(s) across ${counts.length} table(s)`
+        : 'Using full column list'
+    }
     case 'tool_executor':
       return `Exploration pass ${detail.exploration_iterations}`
     case 'join_path':
@@ -103,6 +111,21 @@ function StepDetail({ step }) {
       <div className="step-detail-tags">
         {detail.identified_tables.map((t) => (
           <span className="tag" key={t}>{t}</span>
+        ))}
+      </div>
+    )
+  } else if (node === 'field_selector' && detail.selected_fields && Object.keys(detail.selected_fields).length > 0) {
+    body = (
+      <div className="step-detail-fields">
+        {Object.entries(detail.selected_fields).map(([table, fields]) => (
+          <div className="step-detail-fields-table" key={table}>
+            <div className="step-detail-fields-table-name">{table}</div>
+            <div className="step-detail-tags">
+              {fields.map((f) => (
+                <span className="tag" key={f}>{f}</span>
+              ))}
+            </div>
+          </div>
         ))}
       </div>
     )

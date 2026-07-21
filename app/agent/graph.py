@@ -5,6 +5,7 @@ import structlog
 
 from app.agent.state import AgentState
 from app.agent.nodes import (
+    query_clarity_node,
     table_selector_node,
     field_selector_node,
     explore_join_by_ai_node,
@@ -22,6 +23,23 @@ logger = structlog.get_logger()
 # Max total SQL generation attempts (1 initial + retries) before giving up
 # and surfacing the last error instead of looping forever.
 MAX_SQL_ATTEMPTS = 3
+
+
+def check_query_clarity(state: AgentState) -> Literal["clear", "needs_clarification"]:
+    """
+    Decide whether the question had enough scope to proceed, or should stop
+    immediately and surface a clarifying question instead.
+
+    Args:
+        state: Current agent state
+
+    Returns:
+        "clear" to proceed to table selection, "needs_clarification" to stop
+    """
+    if state.get("needs_clarification"):
+        logger.info("Query clarity check stopped the flow early", clarification=state.get("clarification_message"))
+        return "needs_clarification"
+    return "clear"
 
 
 def check_table_selection(state: AgentState) -> Literal["found", "no_tables"]:
@@ -148,6 +166,7 @@ def create_agent_graph() -> StateGraph:
     workflow = StateGraph(AgentState)
 
     # Add nodes
+    workflow.add_node("query_clarity", query_clarity_node)
     workflow.add_node("table_selector", table_selector_node)
     workflow.add_node("field_selector", field_selector_node)
     workflow.add_node("tool_executor", tool_executor_node)
@@ -159,9 +178,22 @@ def create_agent_graph() -> StateGraph:
     workflow.add_node("result_interpreter", result_interpreter_node)
 
     # Set entry point
-    workflow.set_entry_point("table_selector")
+    workflow.set_entry_point("query_clarity")
 
     # Add edges
+
+    # Conditional edge: stop immediately if the question is too unbounded
+    # (no filter, time range, category, or explicit limit) — surface a
+    # clarifying question instead of running table selection/schema work
+    # for a query that would return an unfocused dump of records.
+    workflow.add_conditional_edges(
+        "query_clarity",
+        check_query_clarity,
+        {
+            "clear": "table_selector",
+            "needs_clarification": "result_interpreter"
+        }
+    )
 
     # Conditional edge: stop immediately if the table selector found nothing
     # to work with (e.g. no vector-search candidates cleared the threshold),
@@ -263,6 +295,9 @@ async def run_agent(question: str, max_iterations: int = 2) -> AgentState:
     # Initialize state
     initial_state: AgentState = {
         "question": question,
+        "needs_clarification": False,
+        "clarification_message": None,
+        "query_clarity_prompt": [],
         "plan": "",
         "identified_tables": [],
         "selected_fields": {},
@@ -328,6 +363,9 @@ async def stream_agent(question: str, max_iterations: int = 2):
     # Initialize state
     initial_state: AgentState = {
         "question": question,
+        "needs_clarification": False,
+        "clarification_message": None,
+        "query_clarity_prompt": [],
         "plan": "",
         "identified_tables": [],
         "selected_fields": {},

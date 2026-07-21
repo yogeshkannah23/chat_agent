@@ -688,6 +688,20 @@ code, pre {
   font-weight: 500;
 }
 
+.step-detail-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.step-detail-fields-table-name {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+  font-family: 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+
 /* ---------- Answer ---------- */
 
 .answer {

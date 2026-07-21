@@ -600,6 +600,7 @@ async def chat_stream(
     # Per-node display metadata and which parts of that node's state delta
     # are worth surfacing live to the frontend (beyond the generic message).
     NODE_INFO = {
+        "query_clarity": ("checking_clarity", "Checking question scope..."),
         "table_selector": ("selecting_tables", "Selecting relevant tables..."),
         "field_selector": ("selecting_fields", "Selecting relevant fields..."),
         "tool_executor": ("exploring", "Exploring database schema..."),
@@ -614,6 +615,12 @@ async def chat_stream(
 
     def build_detail(node_name: str, state_update: dict) -> dict:
         """Pull the fields worth showing live for a given node's state delta."""
+        if node_name == "query_clarity":
+            return {
+                "needs_clarification": state_update.get("needs_clarification", False),
+                "clarification_message": state_update.get("clarification_message"),
+                "prompt": state_update.get("query_clarity_prompt"),
+            }
         if node_name == "table_selector":
             return {
                 "identified_tables": state_update.get("identified_tables", []),

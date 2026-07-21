@@ -8,6 +8,12 @@ class AgentState(TypedDict):
     # User input
     question: str
 
+    # Query clarity phase — checked before any table selection or schema
+    # work, so a fully unbounded question can be turned back to the user
+    # for clarification instead of running an expensive, unfocused query.
+    needs_clarification: bool
+    clarification_message: Optional[str]
+
     # Planning phase
     plan: str
     identified_tables: List[str]
@@ -17,6 +23,7 @@ class AgentState(TypedDict):
     # The exact {role, content} messages sent to the LLM at each step that
     # calls it — surfaced to the UI so the actual prompt is inspectable,
     # not just the result.
+    query_clarity_prompt: List[Dict[str, str]]
     table_selector_prompt: List[Dict[str, str]]
     field_selector_prompt: List[Dict[str, str]]
     join_explorer_prompt: List[Dict[str, str]]
