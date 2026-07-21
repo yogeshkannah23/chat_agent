@@ -264,9 +264,15 @@ async def field_selector_node(state: AgentState) -> Dict[str, Any]:
             columns = await describe_table_impl(table)
             table_columns[table] = [c["name"] for c in columns]
 
+        # Admin-authored rules often name an exact column to use (e.g.
+        # "use start_date/end_date for date filters") — feed them in here
+        # too, so field selection doesn't drop a column the rule mandates
+        # just because the question itself doesn't obviously ask for it.
+        rules_map = table_rule_service.get_rules_map(identified_tables)
+
         messages = [
             {"role": "system", "content": FIELD_SELECTOR_SYSTEM_PROMPT},
-            {"role": "user", "content": get_field_selector_prompt(question, table_columns)}
+            {"role": "user", "content": get_field_selector_prompt(question, table_columns, rules_map)}
         ]
 
         response = await client.chat.completions.create(
@@ -279,6 +285,7 @@ async def field_selector_node(state: AgentState) -> Dict[str, Any]:
         raw = response.choices[0].message.content.strip()
 
         import json
+        import re
         if raw.startswith("```"):
             raw = raw.split("```")[1]
             if raw.startswith("json"):
@@ -298,7 +305,21 @@ async def field_selector_node(state: AgentState) -> Dict[str, Any]:
             if table not in table_columns or not isinstance(cols, list):
                 continue
             valid_cols = set(table_columns[table])
-            selected_fields[table] = [c for c in cols if isinstance(c, str) and c in valid_cols]
+            kept = {c for c in cols if isinstance(c, str) and c in valid_cols}
+
+            # Deterministic safety net: don't just trust the LLM to have
+            # honored the "always include rule-mandated columns" instruction
+            # — force-include any backtick-quoted column name found directly
+            # in that table's rule text (admin rules in this app are
+            # consistently written that way, e.g. "use `start_date` and
+            # `end_date` for date filters"), so a rule-mandated column can
+            # never be silently dropped by field selection.
+            table_rules = rules_map.get(table, "")
+            if table_rules:
+                mentioned = set(re.findall(r'`([a-zA-Z0-9_]+)`', table_rules))
+                kept |= (mentioned & valid_cols)
+
+            selected_fields[table] = sorted(kept)
 
         logger.info(
             "Field selection complete",
